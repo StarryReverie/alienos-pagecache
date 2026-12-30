@@ -9,3 +9,5 @@ FAT delete_file truncates before removing a name. rename_to attempts destination
 ## Verification pending
 
 Exercise independent opens, cold reads after namespace changes, concurrent lookup and rename, and separate mounts before enabling the cache.
+
+[Goal](goal.md) · [Closeout and test results](summary.md)
