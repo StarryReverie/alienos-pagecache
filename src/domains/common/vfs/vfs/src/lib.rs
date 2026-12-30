@@ -46,6 +46,7 @@ mod epoll;
 mod eventfd;
 mod initrd;
 mod kfile;
+mod page_cache;
 mod pipe;
 mod pipefs;
 mod procfs;
