@@ -60,6 +60,7 @@ pub fn build_domain(name: &str, log: String, dir: &str, output: &String, feature
             let mut command = std::process::Command::new("cargo");
             command
                 .arg("build")
+                .arg("--locked")
                 .arg("--release")
                 .env("LOG", log)
                 .arg("--manifest-path")

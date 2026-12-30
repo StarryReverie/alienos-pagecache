@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["user/apps/egui", "user/apps/printdemo", "user/apps/sleep", "user/apps/socket_test", "user/apps/sysinfo", "user/apps/todo"]
 members = [
     "kernel",
     "user/userlib",

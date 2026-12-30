@@ -1,5 +1,5 @@
 TARGET = riscv64gc-unknown-linux-musl
-compile := cargo build --release -Z build-std=core,std,panic_abort
+compile := cargo build --locked --release -Z build-std=core,std,panic_abort
 mode := release
 target := ../../target/$(TARGET)/$(mode)/
 FSMOUNT := ../../diskfs

@@ -1,6 +1,6 @@
 GUI ?=n
 APPS := $(shell ls -d */)
-compile := cargo build --release
+compile := cargo build --locked --release
 mode := release
 target := ../../target/riscv64gc-unknown-none-elf/$(mode)/
 APPS_NAME := $(shell ls -d */ | cut -d '/' -f 1)

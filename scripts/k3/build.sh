@@ -124,11 +124,6 @@ USER_BINARIES="$ALIEN_DIR/target/$TARGET/release"
 
 if [ "$K3_MODE" = "shell" ]; then
     echo "[1/6] building K3 domains"
-    for workspace in common/vfs common/vfs2; do
-        if [ ! -f "$ALIEN_DIR/domains/$workspace/Cargo.lock" ]; then
-            cp "$ALIEN_DIR/Cargo.lock" "$ALIEN_DIR/domains/$workspace/Cargo.lock"
-        fi
-    done
     rm -rf "$OUT_DIR/domains"
     DOMAIN_FEATURES=()
     if [ "$K3_SD_WRITE" = "1" ]; then
@@ -168,7 +163,7 @@ if [ "$K3_MODE" = "shell" ]; then
     (
         cd "$ALIEN_DIR"
         RUSTFLAGS="-C link-arg=-T$ALIEN_DIR/user/apps/linker.ld" \
-            cargo build --release -p init -p ai -p whereami -p vstate -p vbind \
+            cargo build --locked --release -p init -p ai -p whereami -p vstate -p vbind \
                 -p aicore -p aipreempt -p imecore -p imetypes -p imepar \
                 --target "$TARGET"
     ) > "$OUT_DIR/init.log" 2>&1
@@ -256,7 +251,7 @@ fi
     cd "$ALIEN_DIR"
     PLATFORM=k3 SMP="$K3_SMP" KERNEL_BASE="$KERNEL_BASE" \
         RUSTFLAGS='--cfg getrandom_backend="custom"' \
-        cargo build --release -p kernel --target ./tools/riscv64.json \
+        cargo build --locked --release -p kernel --target ./tools/riscv64.json \
         -Zbuild-std=core,alloc \
         -Zbuild-std-features=compiler-builtins-mem \
         "${FEATURES[@]}"
