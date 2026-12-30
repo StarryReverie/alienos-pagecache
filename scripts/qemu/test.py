@@ -55,12 +55,15 @@ class Scenario:
     disk_load: bool = False
     crash: bool = False
     page_cache_trace: bool = False
+    trace_check: str | None = None
     marker: str = "M1_OK"
     # Ordered (command, expected regex) pairs sent to the shell.
     commands: tuple[tuple[str, str], ...] = ()
     # Domain panics are expected when the block domain is built with fault
     # injection; only a kernel panic still fails the scenario.
     allow_domain_panic: bool = False
+    # Scenarios that load the optional llama2.c assets from the models dir.
+    requires_models: bool = False
     # Optional (name, contents) checked on the host FAT image after QEMU exits.
     disk_file: tuple[str, str] | None = None
 
@@ -82,8 +85,103 @@ SCENARIOS = {
         "page-cache",
         2,
         page_cache_trace=True,
+        trace_check="main",
         commands=(
             ("/tests/page-cache", r"(?m)^PAGE_CACHE_OK\s*$"),
+        ),
+    ),
+    "page-cache-concurrent": Scenario(
+        "page-cache-concurrent",
+        2,
+        page_cache_trace=True,
+        trace_check="concurrent",
+        commands=(
+            (
+                "/tests/page-cache concurrent",
+                r"(?m)^PAGE_CACHE_CONCURRENT_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-pressure": Scenario(
+        "page-cache-pressure",
+        2,
+        page_cache_trace=True,
+        commands=(
+            (
+                "/tests/page-cache pressure",
+                r"(?m)^PAGE_CACHE_PRESSURE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-fail-io": Scenario(
+        "page-cache-fail-io",
+        2,
+        page_cache_trace=True,
+        trace_check="fail-io",
+        commands=(
+            (
+                "/tests/page-cache fail-io",
+                r"(?m)^PAGE_CACHE_FAIL_IO_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-fail-alloc": Scenario(
+        "page-cache-fail-alloc",
+        2,
+        page_cache_trace=True,
+        trace_check="fail-alloc",
+        commands=(
+            (
+                "/tests/page-cache fail-alloc",
+                r"(?m)^PAGE_CACHE_FAIL_ALLOC_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-failure": Scenario(
+        "page-cache-failure",
+        2,
+        page_cache_trace=True,
+        trace_check="failure",
+        commands=(
+            (
+                "/tests/page-cache failure",
+                r"(?m)^PAGE_CACHE_FAILURE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-mutate": Scenario(
+        "page-cache-mutate",
+        2,
+        page_cache_trace=True,
+        trace_check="mutate",
+        commands=(
+            (
+                "/tests/page-cache mutate",
+                r"(?m)^PAGE_CACHE_MUTATE_RACE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-namespace": Scenario(
+        "page-cache-namespace",
+        2,
+        page_cache_trace=True,
+        commands=(
+            (
+                "/tests/page-cache namespace",
+                r"(?m)^PAGE_CACHE_NAMESPACE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-identity": Scenario(
+        "page-cache-identity",
+        2,
+        page_cache_trace=True,
+        trace_check="identity",
+        commands=(
+            (
+                "/tests/page-cache identity",
+                r"(?m)^PAGE_CACHE_IDENTITY_OK\s*$",
+            ),
         ),
     ),
     "fat-identity": Scenario(
@@ -91,6 +189,25 @@ SCENARIOS = {
         2,
         commands=(
             ("/tests/fat-identity", r"(?m)^FAT_IDENTITY_OK\s*$"),
+        ),
+    ),
+    "hello": Scenario(
+        "hello",
+        2,
+        commands=(
+            ("hello", r"(?m)^C_HELLO_DONE rc=0\s*$"),
+        ),
+    ),
+    "llama2": Scenario(
+        "llama2",
+        2,
+        requires_models=True,
+        commands=(
+            (
+                "/tests/llama2 /tests/stories260K.bin -z /tests/tok512.bin "
+                "-n 4 -i hi; echo LLAMA2_STATUS:$?",
+                r"(?m)^LLAMA2_STATUS:0\s*$",
+            ),
         ),
     ),
     "baseline": Scenario("baseline", 2),
@@ -150,9 +267,33 @@ ALIASES = {
         "disk-load",
         "fat-write",
         "fat-identity",
+        "hello",
         "page-cache",
+        "page-cache-concurrent",
+        "page-cache-pressure",
+        "page-cache-fail-io",
+        "page-cache-fail-alloc",
+        "page-cache-failure",
+        "page-cache-mutate",
+        "page-cache-namespace",
+        "page-cache-identity",
         "blk-crash",
         "block-swap",
+    ],
+    "page-cache-suite": [
+        "page-cache",
+        "page-cache-concurrent",
+        "page-cache-pressure",
+        "page-cache-fail-io",
+        "page-cache-fail-alloc",
+        "page-cache-failure",
+        "page-cache-mutate",
+        "page-cache-namespace",
+        "page-cache-identity",
+    ],
+    "compat": [
+        "hello",
+        "llama2",
     ],
 }
 
@@ -291,6 +432,18 @@ def build_image(smp: int, log_level: str, crash: bool, page_cache_trace: bool) -
 def run_scenario(
     scenario: Scenario, args: argparse.Namespace, log_path: Path
 ) -> None:
+    if scenario.requires_models:
+        model_dir = ROOT / "src" / "user" / "capps" / "models"
+        missing = [
+            name
+            for name in ("stories260K.bin", "tok512.bin")
+            if not (model_dir / name).is_file()
+        ]
+        if missing:
+            raise RuntimeError(
+                f"{scenario.name} requires optional model files in {model_dir}: "
+                + ", ".join(missing)
+            )
     out = image_dir(scenario.smp, scenario.crash, scenario.page_cache_trace)
     env = os.environ.copy()
     env.update(
@@ -346,8 +499,8 @@ def run_scenario(
                 rf"(?m)^{re.escape(scenario.marker)}\s*$", args.command_timeout
             )
             text = session.text()
-            if scenario.page_cache_trace:
-                verify_page_cache(text)
+            if scenario.trace_check is not None:
+                TRACE_VERIFIERS[scenario.trace_check](text)
             fatal = ["Kernel panic"]
             if not scenario.allow_domain_panic:
                 fatal.append("panicked at")
@@ -362,18 +515,127 @@ def run_scenario(
         verify_disk_file(out, scenario.disk_file)
 
 
+PAGE_CACHE_FILLS = r"VFS_PAGE_CACHE_FILL (\d+)"
+PAGE_CACHE_HITS = r"VFS_PAGE_CACHE_HIT (\d+)"
+PAGE_CACHE_REJECTS = r"VFS_PAGE_CACHE_REJECT (\d+)"
+
+
+def page_cache_section(console: str, begin: str, end: str) -> str:
+    if begin not in console:
+        raise RuntimeError(f"missing page cache marker {begin!r}")
+    rest = console.split(begin, 1)[1]
+    if end not in rest:
+        raise RuntimeError(f"missing page cache marker {end!r}")
+    return rest.split(end, 1)[0]
+
+
 def verify_page_cache(console: str) -> None:
     cold = console.split("PAGE_CACHE_COLD", 1)[1].split("PAGE_CACHE_WARM", 1)[0]
     warm = console.split("PAGE_CACHE_WARM", 1)[1].split("PAGE_CACHE_MUTATE", 1)[0]
-    modified = console.split("PAGE_CACHE_MUTATE", 1)[1].split("PAGE_CACHE_OK", 1)[0]
-    fills = r"VFS_PAGE_CACHE_FILL (\d+)"
-    hits = r"VFS_PAGE_CACHE_HIT (\d+)"
-    if re.findall(fills, cold) != ["0", "1"]:
-        raise RuntimeError(f"unexpected cold fills: {re.findall(fills, cold)!r}")
-    if re.findall(fills, warm) or re.findall(hits, warm) != ["0", "1"]:
+    modified = page_cache_section(
+        console, "PAGE_CACHE_MUTATE", "PAGE_CACHE_LARGE_READ"
+    )
+    large = page_cache_section(console, "PAGE_CACHE_LARGE_READ", "PAGE_CACHE_OK")
+    if re.findall(PAGE_CACHE_FILLS, cold) != ["0", "1"]:
+        raise RuntimeError(
+            f"unexpected cold fills: {re.findall(PAGE_CACHE_FILLS, cold)!r}"
+        )
+    if re.findall(PAGE_CACHE_FILLS, warm) or re.findall(PAGE_CACHE_HITS, warm) != [
+        "0",
+        "1",
+    ]:
         raise RuntimeError("warm read did not reuse both VFS pages")
-    if re.findall(fills, modified) != ["1", "1"]:
+    if re.findall(PAGE_CACHE_FILLS, modified) != ["1", "1"]:
         raise RuntimeError("write and truncate did not each refill just the affected page")
+    large_fills = re.findall(PAGE_CACHE_FILLS, large)
+    expected_large = [str(index) for index in range(256 + 8)]
+    if large_fills[: len(expected_large)] != expected_large:
+        raise RuntimeError(f"unexpected large read fills: {large_fills!r}")
+    if any(
+        index != str(256 + 8) for index in large_fills[len(expected_large) :]
+    ):
+        raise RuntimeError(f"unexpected trailing large read fills: {large_fills!r}")
+    if re.findall(PAGE_CACHE_HITS, large):
+        raise RuntimeError(f"unexpected large read hits: {re.findall(PAGE_CACHE_HITS, large)!r}")
+
+
+def verify_page_cache_concurrent(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_CONCURRENT_BEGIN", "PAGE_CACHE_CONCURRENT_OK"
+    )
+    if re.findall(PAGE_CACHE_FILLS, section) != ["0"]:
+        raise RuntimeError(
+            f"concurrent cold page fills: {re.findall(PAGE_CACHE_FILLS, section)!r}"
+        )
+    if re.findall(PAGE_CACHE_HITS, section) != ["0"]:
+        raise RuntimeError(
+            f"concurrent cold page hits: {re.findall(PAGE_CACHE_HITS, section)!r}"
+        )
+
+
+def verify_page_cache_failure(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_FAILURE_BEGIN", "PAGE_CACHE_FAILURE_OK"
+    )
+    if re.findall(PAGE_CACHE_FILLS, section) != ["0"]:
+        raise RuntimeError(
+            f"failure retry fills: {re.findall(PAGE_CACHE_FILLS, section)!r}"
+        )
+    if re.findall(PAGE_CACHE_HITS, section):
+        raise RuntimeError(
+            f"unexpected failure retry hits: {re.findall(PAGE_CACHE_HITS, section)!r}"
+        )
+
+
+def verify_page_cache_fail_io(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_FAIL_IO_BEGIN", "PAGE_CACHE_FAIL_IO_OK"
+    )
+    if not re.findall(PAGE_CACHE_FILLS, section):
+        raise RuntimeError("fail-io scenario did not reach the cache fill path")
+
+
+def verify_page_cache_fail_alloc(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_FAIL_ALLOC_BEGIN", "PAGE_CACHE_FAIL_ALLOC_OK"
+    )
+    if not re.findall(PAGE_CACHE_FILLS, section):
+        raise RuntimeError("fail-alloc scenario did not reach the cache fill path")
+
+
+def verify_page_cache_mutate(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_MUTATE_RACE_BEGIN", "PAGE_CACHE_MUTATE_RACE_OK"
+    )
+    rejects = re.findall(PAGE_CACHE_REJECTS, section)
+    if rejects != ["1"]:
+        raise RuntimeError(f"mutation race rejects: {rejects!r}")
+    if re.findall(PAGE_CACHE_FILLS, section) != ["1"]:
+        raise RuntimeError(
+            f"mutation race fills: {re.findall(PAGE_CACHE_FILLS, section)!r}"
+        )
+
+
+def verify_page_cache_identity(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_IDENTITY_BEGIN", "PAGE_CACHE_IDENTITY_OK"
+    )
+    events = re.findall(r"VFS_PAGE_CACHE_(?:FILL|HIT|REJECT)", section)
+    if events:
+        raise RuntimeError(
+            f"uncertain-identity read used cache events: {events!r}"
+        )
+
+
+TRACE_VERIFIERS = {
+    "main": verify_page_cache,
+    "concurrent": verify_page_cache_concurrent,
+    "fail-io": verify_page_cache_fail_io,
+    "fail-alloc": verify_page_cache_fail_alloc,
+    "failure": verify_page_cache_failure,
+    "mutate": verify_page_cache_mutate,
+    "identity": verify_page_cache_identity,
+}
 
 
 def main() -> int:

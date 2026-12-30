@@ -155,6 +155,8 @@ impl VfsDomain for VfsDomainImpl {
         let path = VfsPath::new(root, start.dentry())
             .join(path_name)?
             .open(mode)?;
+        #[cfg(feature = "page-cache-trace")]
+        crate::page_cache::arm_test_hook(&path, path_name);
         let id = insert_dentry(path, open_flags);
         // println_color!(31,"vfs_open: path_name: {} with id: {}", path_name,id);
         Ok(id)
