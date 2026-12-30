@@ -10,6 +10,8 @@ use vfscore::utils::VfsNodePerm;
 use crate::{fs::FatFsSuperBlock, *};
 
 struct FatFsInodeSame<R: VfsRawMutex> {
+    pub mount_id: u64,
+    pub number: u64,
     pub sb: Weak<FatFsSuperBlock<R>>,
     pub inner: Mutex<R, FatFsInodeAttr>,
 }
@@ -23,6 +25,8 @@ struct FatFsInodeAttr {
 impl<R: VfsRawMutex> FatFsInodeSame<R> {
     pub fn new(sb: &Arc<FatFsSuperBlock<R>>, perm: VfsNodePerm) -> Self {
         Self {
+            mount_id: sb.mount_id,
+            number: sb.next_inode.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
             sb: Arc::downgrade(sb),
             inner: Mutex::new(FatFsInodeAttr {
                 atime: VfsTimeSpec::new(0, 0),
