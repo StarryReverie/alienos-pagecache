@@ -1,3 +1,9 @@
 [workspace]
-members = ["domain"]
+members = [
+    "common_lib/common_scheduler",
+    "common_lib/generic",
+    "common_lib/vfs_common",
+    "common_lib/virtio_mmio_common",
+    "domain",
+]
 resolver = "2"

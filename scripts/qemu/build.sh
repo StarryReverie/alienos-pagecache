@@ -11,8 +11,7 @@
 #
 # The script follows the upstream Makefile for the kernel, domains, user
 # programs and disk image. It adds three things the upstream Makefile does not
-# have: artifact checks after `cargo domain build-all`, a lock seed for the
-# yanked `core2` crate, and a separate output tree per hart count.
+# have: artifact checks after `cargo domain build-all`, locked dependencies, and a separate output tree per hart count.
 
 set -euo pipefail
 
@@ -86,13 +85,6 @@ C_APP_DIR="$ALIEN_DIR/user/capps"
 C_MODEL_DIR=${C_MODEL_DIR:-$C_APP_DIR/models}
 
 echo "[1/6] building domains (LOG=$LOG)"
-# The vfs workspaces depend on core2 0.4.0, which is yanked from crates.io.
-# A lock that already contains it lets Cargo keep using it.
-for workspace in common/vfs common/vfs2; do
-    if [ ! -f "$ALIEN_DIR/domains/$workspace/Cargo.lock" ]; then
-        cp "$ALIEN_DIR/Cargo.lock" "$ALIEN_DIR/domains/$workspace/Cargo.lock"
-    fi
-done
 # Remove old artifacts so that a failed build cannot pass the check below by
 # leaving a previously built ELF in place.
 rm -rf "$OUT_DIR/init" "$OUT_DIR/disk"
@@ -139,7 +131,7 @@ echo "[2/6] building kernel"
     cd "$ALIEN_DIR"
     PLATFORM=qemu_riscv SMP="$QEMU_SMP" \
         RUSTFLAGS='--cfg getrandom_backend="custom"' \
-        cargo build --release -p kernel --target ./tools/riscv64.json \
+        cargo build --locked --release -p kernel --target ./tools/riscv64.json \
         -Zbuild-std=core,alloc \
         -Zbuild-std-features=compiler-builtins-mem
 ) > "$OUT_DIR/kernel.log" 2>&1
@@ -149,7 +141,7 @@ echo "[3/6] building user programs"
 (
     cd "$ALIEN_DIR"
     RUSTFLAGS="-C link-arg=-T$ALIEN_DIR/user/apps/linker.ld" \
-        cargo build --release --target riscv64gc-unknown-none-elf \
+        cargo build --locked --release --target riscv64gc-unknown-none-elf \
         -p init $(printf -- '-p %s ' $USER_APPS)
 ) > "$OUT_DIR/user.log" 2>&1
 for app in $USER_APPS; do

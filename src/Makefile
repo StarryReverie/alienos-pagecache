@@ -60,8 +60,8 @@ build:
 	@echo "PLATFORM: $(PLATFORM)"
 	@echo "SM: $(SMP)"
 	@echo "VF2_SD: $(VF2_SD)"
-	@#LOG=$(LOG) cargo build --release -p kernel --target $(TARGET) --features $(FEATURES)
-	RUSTFLAGS='--cfg getrandom_backend="custom"' LOG=$(LOG) cargo build --release -p kernel --target $(TARGET_CONFIG) $(BUILD_CFG) --features $(FEATURES)
+	@#LOG=$(LOG) cargo build --locked --release -p kernel --target $(TARGET) --features $(FEATURES)
+	RUSTFLAGS='--cfg getrandom_backend="custom"' LOG=$(LOG) cargo build --locked --release -p kernel --target $(TARGET_CONFIG) $(BUILD_CFG) --features $(FEATURES)
 
 vf2: build
 	rust-objcopy --strip-all $(KERNEL) -O binary ./testos.bin

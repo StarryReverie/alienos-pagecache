@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "custom_drop",
     "arch",
     "basic",
     "config",
