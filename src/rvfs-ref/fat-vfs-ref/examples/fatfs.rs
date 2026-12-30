@@ -76,6 +76,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         .inode()?
         .create("f2", VfsNodeType::File, "rwxrwxrwx".into(), None)?;
 
+    let identity = |inode: &Arc<dyn VfsInode>| -> VfsResult<(u64, u64)> {
+        let stat = inode.get_attr()?;
+        Ok((stat.st_dev, stat.st_ino))
+    };
+    assert_eq!(identity(&f1)?, identity(&root.inode()?.lookup("f1")?)?);
+    assert_ne!(identity(&f1)?, identity(&f2)?);
+
     let f3 = root
         .inode()?
         .create("f3", VfsNodeType::File, "rwxrwxrwx".into(), None)?;
