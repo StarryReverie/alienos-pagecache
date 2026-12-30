@@ -1,0 +1,17 @@
+# Cross-domain interactions
+
+## Scope
+
+Apply this rule when changing a domain interface, its callers, or its implementation.
+
+## Isolation and ownership
+
+Each domain owns its private heap. A reference, raw pointer, or slice into that heap must never give another domain direct access to it. Passing an address through an interface does not change which domain owns the allocation.
+
+Use the transfer mechanism defined by the interface. For interfaces that use shared-heap buffers, consult the [buffer ownership shortcut](../shortcuts/cross-domain-buffers.md) for the container definitions.
+
+## Review and verification
+
+1. Locate the operation in the [domain interfaces](../../../src/domain-lib/interface/) and inspect both sides of the call.
+2. Trace each buffer from allocation through transfer to release. Check who retains access after success, after a failed call, and after a domain unloads.
+3. From the repository root, use `make -C src build` to build the kernel. For domain changes, use `make -C src run` to build the domains and start RISC-V QEMU, then exercise the affected path from user space.
