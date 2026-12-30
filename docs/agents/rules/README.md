@@ -8,3 +8,4 @@
 | Boundary audit or behavior-preserving refactor | [Code boundaries and refactoring](code-boundaries-and-refactoring.md) |
 | Reviewing comments and docs | [Comments and documentation](comments-and-documentation.md) |
 | Dependency resolution | [Dependency lockfiles](dependency-lockfiles.md) |
+| Runtime behavior acceptance | [RISC-V integration testing](riscv-integration-testing.md) |
