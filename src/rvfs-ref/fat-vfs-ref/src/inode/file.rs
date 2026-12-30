@@ -158,11 +158,11 @@ impl<R: VfsRawMutex + 'static> VfsInode for FatFsFileInode<R> {
     impl_file_inode_default!();
 
     fn truncate(&self, len: u64) -> VfsResult<()> {
+        let mut file = self.file.lock();
         let mut this_len = self.size.lock();
         if *this_len == len {
             return Ok(());
         }
-        let mut file = self.file.lock();
         file.seek(fatfs::SeekFrom::Start(len))
             .map_err(|_| VfsError::IoError)?;
         file.truncate().map_err(|_| VfsError::IoError)?;
