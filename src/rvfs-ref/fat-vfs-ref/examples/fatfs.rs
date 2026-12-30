@@ -106,6 +106,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     f1.flush()?;
     println!("write 60MB to f1");
     root.inode()?.unlink("f1")?;
+    let recreated = root
+        .inode()?
+        .create("f1", VfsNodeType::File, "rwxrwxrwx".into(), None)?;
+    assert_ne!(identity(&f1)?, identity(&recreated)?);
+    assert_eq!(identity(&recreated)?, identity(&root.inode()?.lookup("f1")?)?);
+    root.inode()?.unlink("f1")?;
     println!("unlink f1");
     offset = 0;
     data = 1;

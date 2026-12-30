@@ -21,3 +21,6 @@ log = "0"
 spin = "0"
 vfs_common = { path = "../../../common_lib/vfs_common" }
 storage = { path = "../../../../domain-lib/storage", features = ["impl"] }
+
+[features]
+page-cache-trace = []

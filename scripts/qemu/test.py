@@ -3,6 +3,8 @@
 
 Scenarios:
     baseline   two harts, boot to shell
+    page-cache two harts, VFS cache fills, hits, and file mutation
+    fat-identity two harts, independent FAT opens and file identity
     smp-1      one hart
     smp-2      two harts
     smp-4      four harts
@@ -52,12 +54,16 @@ class Scenario:
     smp: int
     disk_load: bool = False
     crash: bool = False
+    page_cache_trace: bool = False
+    trace_check: str | None = None
     marker: str = "M1_OK"
     # Ordered (command, expected regex) pairs sent to the shell.
     commands: tuple[tuple[str, str], ...] = ()
     # Domain panics are expected when the block domain is built with fault
     # injection; only a kernel panic still fails the scenario.
     allow_domain_panic: bool = False
+    # Scenarios that load the optional llama2.c assets from the models dir.
+    requires_models: bool = False
     # Optional (name, contents) checked on the host FAT image after QEMU exits.
     disk_file: tuple[str, str] | None = None
 
@@ -75,6 +81,135 @@ class Scenario:
 
 
 SCENARIOS = {
+    "page-cache": Scenario(
+        "page-cache",
+        2,
+        page_cache_trace=True,
+        trace_check="main",
+        commands=(
+            ("/tests/page-cache", r"(?m)^PAGE_CACHE_OK\s*$"),
+        ),
+    ),
+    "page-cache-concurrent": Scenario(
+        "page-cache-concurrent",
+        2,
+        page_cache_trace=True,
+        trace_check="concurrent",
+        commands=(
+            (
+                "/tests/page-cache concurrent",
+                r"(?m)^PAGE_CACHE_CONCURRENT_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-pressure": Scenario(
+        "page-cache-pressure",
+        2,
+        page_cache_trace=True,
+        commands=(
+            (
+                "/tests/page-cache pressure",
+                r"(?m)^PAGE_CACHE_PRESSURE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-fail-io": Scenario(
+        "page-cache-fail-io",
+        2,
+        page_cache_trace=True,
+        trace_check="fail-io",
+        commands=(
+            (
+                "/tests/page-cache fail-io",
+                r"(?m)^PAGE_CACHE_FAIL_IO_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-fail-alloc": Scenario(
+        "page-cache-fail-alloc",
+        2,
+        page_cache_trace=True,
+        trace_check="fail-alloc",
+        commands=(
+            (
+                "/tests/page-cache fail-alloc",
+                r"(?m)^PAGE_CACHE_FAIL_ALLOC_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-failure": Scenario(
+        "page-cache-failure",
+        2,
+        page_cache_trace=True,
+        trace_check="failure",
+        commands=(
+            (
+                "/tests/page-cache failure",
+                r"(?m)^PAGE_CACHE_FAILURE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-mutate": Scenario(
+        "page-cache-mutate",
+        2,
+        page_cache_trace=True,
+        trace_check="mutate",
+        commands=(
+            (
+                "/tests/page-cache mutate",
+                r"(?m)^PAGE_CACHE_MUTATE_RACE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-namespace": Scenario(
+        "page-cache-namespace",
+        2,
+        page_cache_trace=True,
+        commands=(
+            (
+                "/tests/page-cache namespace",
+                r"(?m)^PAGE_CACHE_NAMESPACE_OK\s*$",
+            ),
+        ),
+    ),
+    "page-cache-identity": Scenario(
+        "page-cache-identity",
+        2,
+        page_cache_trace=True,
+        trace_check="identity",
+        commands=(
+            (
+                "/tests/page-cache identity",
+                r"(?m)^PAGE_CACHE_IDENTITY_OK\s*$",
+            ),
+        ),
+    ),
+    "fat-identity": Scenario(
+        "fat-identity",
+        2,
+        commands=(
+            ("/tests/fat-identity", r"(?m)^FAT_IDENTITY_OK\s*$"),
+        ),
+    ),
+    "hello": Scenario(
+        "hello",
+        2,
+        commands=(
+            ("hello", r"(?m)^C_HELLO_DONE rc=0\s*$"),
+        ),
+    ),
+    "llama2": Scenario(
+        "llama2",
+        2,
+        requires_models=True,
+        commands=(
+            (
+                "/tests/llama2 /tests/stories260K.bin -z /tests/tok512.bin "
+                "-n 4 -i hi; echo LLAMA2_STATUS:$?",
+                r"(?m)^LLAMA2_STATUS:0\s*$",
+            ),
+        ),
+    ),
     "baseline": Scenario("baseline", 2),
     "smp-1": Scenario("smp-1", 1, marker="M1_SMP1_OK"),
     "smp-2": Scenario("smp-2", 2, marker="M1_SMP2_OK"),
@@ -131,8 +266,34 @@ ALIASES = {
         "smp-8",
         "disk-load",
         "fat-write",
+        "fat-identity",
+        "hello",
+        "page-cache",
+        "page-cache-concurrent",
+        "page-cache-pressure",
+        "page-cache-fail-io",
+        "page-cache-fail-alloc",
+        "page-cache-failure",
+        "page-cache-mutate",
+        "page-cache-namespace",
+        "page-cache-identity",
         "blk-crash",
         "block-swap",
+    ],
+    "page-cache-suite": [
+        "page-cache",
+        "page-cache-concurrent",
+        "page-cache-pressure",
+        "page-cache-fail-io",
+        "page-cache-fail-alloc",
+        "page-cache-failure",
+        "page-cache-mutate",
+        "page-cache-namespace",
+        "page-cache-identity",
+    ],
+    "compat": [
+        "hello",
+        "llama2",
     ],
 }
 
@@ -180,13 +341,14 @@ def resolve(names: list[str]) -> list[Scenario]:
     return resolved
 
 
-def image_dir(smp: int, crash: bool = False) -> Path:
-    name = f"crash-smp-{smp}" if crash else f"smp-{smp}"
+def image_dir(smp: int, crash: bool = False, page_cache_trace: bool = False) -> Path:
+    prefix = "cache-" if page_cache_trace else "crash-" if crash else ""
+    name = f"{prefix}smp-{smp}"
     return ALIEN / "build" / name
 
 
-def image_ok(smp: int, log_level: str, crash: bool = False) -> bool:
-    out = image_dir(smp, crash)
+def image_ok(smp: int, log_level: str, crash: bool, page_cache_trace: bool) -> bool:
+    out = image_dir(smp, crash, page_cache_trace)
     if not all(
         (out / name).is_file()
         for name in ("kernel", "initramfs.cpio.gz", "sdcard.img")
@@ -204,6 +366,7 @@ def image_ok(smp: int, log_level: str, crash: bool = False) -> bool:
         values.get("SMP") == str(smp)
         and values.get("LOG") == log_level
         and values.get("CRASH", "0") == ("1" if crash else "0")
+        and values.get("PAGE_CACHE_TRACE", "0") == str(int(page_cache_trace))
     )
 
 
@@ -245,7 +408,7 @@ def verify_disk_file(out: Path, spec: tuple[str, str]) -> None:
         raise RuntimeError(f"{name}: expected {expected!r}, got {actual!r}")
 
 
-def build_image(smp: int, log_level: str, crash: bool = False) -> None:
+def build_image(smp: int, log_level: str, crash: bool, page_cache_trace: bool) -> None:
     command = [
         str(BUILD),
         "--smp",
@@ -253,12 +416,15 @@ def build_image(smp: int, log_level: str, crash: bool = False) -> None:
         "--log",
         log_level,
         "--out",
-        str(image_dir(smp, crash)),
+        str(image_dir(smp, crash, page_cache_trace)),
     ]
     if crash:
         command.append("--crash")
     print(f"build: smp={smp} log={log_level} crash={int(crash)}")
-    result = subprocess.run(command, cwd=ROOT)
+    result = subprocess.run(
+        command, cwd=ROOT,
+        env={**os.environ, "QEMU_PAGE_CACHE_TRACE": str(int(page_cache_trace))},
+    )
     if result.returncode != 0:
         raise SystemExit(f"build failed for smp={smp}")
 
@@ -266,11 +432,24 @@ def build_image(smp: int, log_level: str, crash: bool = False) -> None:
 def run_scenario(
     scenario: Scenario, args: argparse.Namespace, log_path: Path
 ) -> None:
-    out = image_dir(scenario.smp, scenario.crash)
+    if scenario.requires_models:
+        model_dir = ROOT / "src" / "user" / "capps" / "models"
+        missing = [
+            name
+            for name in ("stories260K.bin", "tok512.bin")
+            if not (model_dir / name).is_file()
+        ]
+        if missing:
+            raise RuntimeError(
+                f"{scenario.name} requires optional model files in {model_dir}: "
+                + ", ".join(missing)
+            )
+    out = image_dir(scenario.smp, scenario.crash, scenario.page_cache_trace)
     env = os.environ.copy()
     env.update(
         {
             "QEMU_TIMEOUT": "0",
+            "QEMU_HOST_FORWARD": "0",
             "QEMU_SMP": str(scenario.smp),
             "OUT_DIR": str(out),
         }
@@ -320,6 +499,8 @@ def run_scenario(
                 rf"(?m)^{re.escape(scenario.marker)}\s*$", args.command_timeout
             )
             text = session.text()
+            if scenario.trace_check is not None:
+                TRACE_VERIFIERS[scenario.trace_check](text)
             fatal = ["Kernel panic"]
             if not scenario.allow_domain_panic:
                 fatal.append("panicked at")
@@ -332,6 +513,129 @@ def run_scenario(
             raise
     if scenario.disk_file is not None:
         verify_disk_file(out, scenario.disk_file)
+
+
+PAGE_CACHE_FILLS = r"VFS_PAGE_CACHE_FILL (\d+)"
+PAGE_CACHE_HITS = r"VFS_PAGE_CACHE_HIT (\d+)"
+PAGE_CACHE_REJECTS = r"VFS_PAGE_CACHE_REJECT (\d+)"
+
+
+def page_cache_section(console: str, begin: str, end: str) -> str:
+    if begin not in console:
+        raise RuntimeError(f"missing page cache marker {begin!r}")
+    rest = console.split(begin, 1)[1]
+    if end not in rest:
+        raise RuntimeError(f"missing page cache marker {end!r}")
+    return rest.split(end, 1)[0]
+
+
+def verify_page_cache(console: str) -> None:
+    cold = console.split("PAGE_CACHE_COLD", 1)[1].split("PAGE_CACHE_WARM", 1)[0]
+    warm = console.split("PAGE_CACHE_WARM", 1)[1].split("PAGE_CACHE_MUTATE", 1)[0]
+    modified = page_cache_section(
+        console, "PAGE_CACHE_MUTATE", "PAGE_CACHE_LARGE_READ"
+    )
+    large = page_cache_section(console, "PAGE_CACHE_LARGE_READ", "PAGE_CACHE_OK")
+    if re.findall(PAGE_CACHE_FILLS, cold) != ["0", "1"]:
+        raise RuntimeError(
+            f"unexpected cold fills: {re.findall(PAGE_CACHE_FILLS, cold)!r}"
+        )
+    if re.findall(PAGE_CACHE_FILLS, warm) or re.findall(PAGE_CACHE_HITS, warm) != [
+        "0",
+        "1",
+    ]:
+        raise RuntimeError("warm read did not reuse both VFS pages")
+    if re.findall(PAGE_CACHE_FILLS, modified) != ["1", "1"]:
+        raise RuntimeError("write and truncate did not each refill just the affected page")
+    large_fills = re.findall(PAGE_CACHE_FILLS, large)
+    expected_large = [str(index) for index in range(256 + 8)]
+    if large_fills[: len(expected_large)] != expected_large:
+        raise RuntimeError(f"unexpected large read fills: {large_fills!r}")
+    if any(
+        index != str(256 + 8) for index in large_fills[len(expected_large) :]
+    ):
+        raise RuntimeError(f"unexpected trailing large read fills: {large_fills!r}")
+    if re.findall(PAGE_CACHE_HITS, large):
+        raise RuntimeError(f"unexpected large read hits: {re.findall(PAGE_CACHE_HITS, large)!r}")
+
+
+def verify_page_cache_concurrent(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_CONCURRENT_BEGIN", "PAGE_CACHE_CONCURRENT_OK"
+    )
+    if re.findall(PAGE_CACHE_FILLS, section) != ["0"]:
+        raise RuntimeError(
+            f"concurrent cold page fills: {re.findall(PAGE_CACHE_FILLS, section)!r}"
+        )
+    if re.findall(PAGE_CACHE_HITS, section) != ["0"]:
+        raise RuntimeError(
+            f"concurrent cold page hits: {re.findall(PAGE_CACHE_HITS, section)!r}"
+        )
+
+
+def verify_page_cache_failure(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_FAILURE_BEGIN", "PAGE_CACHE_FAILURE_OK"
+    )
+    if re.findall(PAGE_CACHE_FILLS, section) != ["0"]:
+        raise RuntimeError(
+            f"failure retry fills: {re.findall(PAGE_CACHE_FILLS, section)!r}"
+        )
+    if re.findall(PAGE_CACHE_HITS, section):
+        raise RuntimeError(
+            f"unexpected failure retry hits: {re.findall(PAGE_CACHE_HITS, section)!r}"
+        )
+
+
+def verify_page_cache_fail_io(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_FAIL_IO_BEGIN", "PAGE_CACHE_FAIL_IO_OK"
+    )
+    if not re.findall(PAGE_CACHE_FILLS, section):
+        raise RuntimeError("fail-io scenario did not reach the cache fill path")
+
+
+def verify_page_cache_fail_alloc(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_FAIL_ALLOC_BEGIN", "PAGE_CACHE_FAIL_ALLOC_OK"
+    )
+    if not re.findall(PAGE_CACHE_FILLS, section):
+        raise RuntimeError("fail-alloc scenario did not reach the cache fill path")
+
+
+def verify_page_cache_mutate(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_MUTATE_RACE_BEGIN", "PAGE_CACHE_MUTATE_RACE_OK"
+    )
+    rejects = re.findall(PAGE_CACHE_REJECTS, section)
+    if rejects != ["1"]:
+        raise RuntimeError(f"mutation race rejects: {rejects!r}")
+    if re.findall(PAGE_CACHE_FILLS, section) != ["1"]:
+        raise RuntimeError(
+            f"mutation race fills: {re.findall(PAGE_CACHE_FILLS, section)!r}"
+        )
+
+
+def verify_page_cache_identity(console: str) -> None:
+    section = page_cache_section(
+        console, "PAGE_CACHE_IDENTITY_BEGIN", "PAGE_CACHE_IDENTITY_OK"
+    )
+    events = re.findall(r"VFS_PAGE_CACHE_(?:FILL|HIT|REJECT)", section)
+    if events:
+        raise RuntimeError(
+            f"uncertain-identity read used cache events: {events!r}"
+        )
+
+
+TRACE_VERIFIERS = {
+    "main": verify_page_cache,
+    "concurrent": verify_page_cache_concurrent,
+    "fail-io": verify_page_cache_fail_io,
+    "fail-alloc": verify_page_cache_fail_alloc,
+    "failure": verify_page_cache_failure,
+    "mutate": verify_page_cache_mutate,
+    "identity": verify_page_cache_identity,
+}
 
 
 def main() -> int:
@@ -354,20 +658,20 @@ def main() -> int:
 
     args.log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    built: set[tuple[int, bool]] = set()
+    built: set[tuple[int, bool, bool]] = set()
     failures: list[str] = []
 
     for scenario in scenarios:
         print(f"\n[{scenario.name}] {scenario.title}")
         try:
-            key = (scenario.smp, scenario.crash)
+            key = (scenario.smp, scenario.crash, scenario.page_cache_trace)
             if args.build and key not in built:
-                build_image(scenario.smp, args.log_level, scenario.crash)
+                build_image(scenario.smp, args.log_level, scenario.crash, scenario.page_cache_trace)
                 built.add(key)
-            elif not image_ok(scenario.smp, args.log_level, scenario.crash):
+            elif not image_ok(scenario.smp, args.log_level, scenario.crash, scenario.page_cache_trace):
                 if not args.build:
                     raise RuntimeError(
-                        f"image {image_dir(scenario.smp, scenario.crash)} is "
+                        f"image {image_dir(scenario.smp, scenario.crash, scenario.page_cache_trace)} is "
                         f"missing or was built with different SMP/log/crash "
                         f"settings; rerun with --build"
                     )

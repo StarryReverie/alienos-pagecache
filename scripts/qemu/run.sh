@@ -8,7 +8,7 @@
 #   --out DIR      build directory (default: <alien>/build/smp-<N>)
 #
 # Environment variables are also accepted: QEMU_SMP, QEMU_MEMORY,
-# QEMU_TIMEOUT, OUT_DIR, ALIEN_DIR.
+# QEMU_TIMEOUT, OUT_DIR, ALIEN_DIR. Set QEMU_HOST_FORWARD=0 to skip host port forwarding.
 
 set -euo pipefail
 
@@ -70,6 +70,11 @@ if ! command -v qemu-system-riscv64 >/dev/null 2>&1; then
     exit 2
 fi
 
+QEMU_NETDEV=user,id=net0
+if [ "${QEMU_HOST_FORWARD:-1}" = "1" ]; then
+    QEMU_NETDEV="$QEMU_NETDEV,hostfwd=tcp::55555-:55555,hostfwd=udp::5555-:5555"
+fi
+
 QEMU_ARGS=(
     qemu-system-riscv64
     -M virt
@@ -83,7 +88,7 @@ QEMU_ARGS=(
     -drive "file=$OUT_DIR/sdcard.img,if=none,format=raw,id=x0"
     -device virtio-blk-device,drive=x0
     -device virtio-net-device,netdev=net0
-    -netdev "user,id=net0,hostfwd=tcp::55555-:55555,hostfwd=udp::5555-:5555"
+    -netdev "$QEMU_NETDEV"
 )
 
 if [ "$QEMU_TIMEOUT" = "0" ]; then

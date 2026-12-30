@@ -1,5 +1,8 @@
 use alloc::{format, sync::Arc, vec::Vec};
-use core::fmt::{Debug, Formatter};
+use core::{
+    fmt::{Debug, Formatter},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use basic::{
     constants::{
@@ -28,6 +31,7 @@ pub struct KernelFile {
     inode_id: u64,
     meta: KMeta,
     dentry: Arc<dyn VfsDentry>,
+    offset_busy: AtomicBool,
 }
 
 pub type KMeta = Arc<Mutex<KernelFileMeta>, CustomStorge>;
@@ -72,6 +76,7 @@ impl KernelFile {
             meta,
             dentry,
             inode_id,
+            offset_busy: AtomicBool::new(false),
         }
     }
 
@@ -80,7 +85,29 @@ impl KernelFile {
             meta,
             dentry,
             inode_id,
+            offset_busy: AtomicBool::new(false),
         }
+    }
+}
+
+struct OffsetGuard<'a>(&'a AtomicBool);
+
+impl Drop for OffsetGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl KernelFile {
+    fn lock_offset(&self) -> AlienResult<OffsetGuard<'_>> {
+        while self
+            .offset_busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            basic::yield_now()?;
+        }
+        Ok(OffsetGuard(&self.offset_busy))
     }
 }
 
@@ -129,12 +156,14 @@ impl_downcast!(sync  File);
 
 impl File for KernelFile {
     fn read(&self, buf: DVec<u8>) -> AlienResult<(DVec<u8>, usize)> {
+        let _offset = self.lock_offset()?;
         let pos = self.meta.lock().pos;
         let (buf, read) = self.read_at(pos, buf)?;
         self.meta.lock().pos += read as u64;
         Ok((buf, read))
     }
     fn write(&self, buf: &DVec<u8>) -> AlienResult<usize> {
+        let _offset = self.lock_offset()?;
         let pos = self.meta.lock().pos;
         let write = self.write_at(pos, buf)?;
         self.meta.lock().pos += write as u64;
@@ -149,8 +178,7 @@ impl File for KernelFile {
             return Err(LinuxErrno::EPERM);
         }
         let inode = self.dentry.inode()?;
-        let res = inode.read_at(offset, buf)?;
-        Ok(res)
+        crate::page_cache::read(&inode, offset, buf)
     }
 
     fn write_at(&self, offset: u64, buf: &DVec<u8>) -> AlienResult<usize> {
@@ -162,6 +190,10 @@ impl File for KernelFile {
             return Err(LinuxErrno::EPERM);
         }
         let inode = self.dentry.inode()?;
+        let end = offset
+            .checked_add(buf.len() as u64 - 1)
+            .ok_or(LinuxErrno::EINVAL)?;
+        let _mutation = crate::page_cache::mutate(&inode, offset, end);
         let write = inode.write_at(offset, buf)?;
         Ok(write)
     }
@@ -188,8 +220,9 @@ impl File for KernelFile {
 
     /// check for special file
     fn seek(&self, pos: SeekFrom) -> AlienResult<u64> {
-        let spos = &mut self.meta.lock().pos;
+        let _offset = self.lock_offset()?;
         let size = self.get_attr()?.st_size;
+        let spos = &mut self.meta.lock().pos;
         let new_offset = match pos {
             SeekFrom::Start(pos) => Some(pos),
             SeekFrom::Current(off) => spos.checked_add_signed(off),
@@ -263,6 +296,7 @@ impl File for KernelFile {
             return Err(LinuxErrno::EINVAL);
         }
         let dt = self.dentry();
+        let _mutation = crate::page_cache::mutate(&dt.inode()?, len, u64::MAX);
         VfsPath::new(system_root_fs(), dt)
             .truncate(len)
             .map_err(Into::into)

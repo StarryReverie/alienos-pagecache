@@ -89,10 +89,13 @@ echo "[1/6] building domains (LOG=$LOG)"
 # leaving a previously built ELF in place.
 rm -rf "$OUT_DIR/init" "$OUT_DIR/disk"
 DOMAIN_FEATURE_ARGS=()
+if [ "${QEMU_PAGE_CACHE_TRACE:-0}" = "1" ]; then
+    DOMAIN_FEATURE_ARGS+=(--features vfs=vfs/page-cache-trace)
+fi
 if [ "$CRASH" = "1" ]; then
     # Fault injection lives in the virtio block domain. The feature is only
     # enabled for test images; normal images keep the block domain intact.
-    DOMAIN_FEATURE_ARGS=(--features virtio_mmio_block=crash)
+    DOMAIN_FEATURE_ARGS+=(--features virtio_mmio_block=crash)
 fi
 (
     cd "$ALIEN_DIR/domains"
@@ -151,6 +154,14 @@ for app in $USER_APPS; do
     fi
 done
 
+(
+    cd "$ALIEN_DIR"
+    # Supply the compiler runtime for musl's quad-precision conversions.
+    RUSTFLAGS="-C link-self-contained=yes -C target-feature=+crt-static -C link-arg=$(riscv64-linux-musl-gcc -print-libgcc-file-name)" \
+        cargo build --locked --release --target riscv64gc-unknown-linux-musl \
+        -p ftest --bin fat-identity --bin page-cache
+) >> "$OUT_DIR/user.log" 2>&1
+
 rm -rf "$OUT_DIR/capps"
 mkdir -p "$OUT_DIR/capps"
 if [ -f "$C_APP_DIR/Makefile" ]; then
@@ -195,6 +206,12 @@ dd if=/dev/zero of="$OUT_DIR/sdcard.img" bs=1M count=72 status=none
 mkfs.fat -F 32 "$OUT_DIR/sdcard.img" >/dev/null
 mcopy -i "$OUT_DIR/sdcard.img" "$OUT_DIR/rootfs/init" "::/init"
 mcopy -i "$OUT_DIR/sdcard.img" "$OUT_DIR/rootfs/bash" "::/bash"
+mcopy -i "$OUT_DIR/sdcard.img" \
+    "$ALIEN_DIR/target/riscv64gc-unknown-linux-musl/release/fat-identity" \
+    "::/fat-identity"
+mcopy -i "$OUT_DIR/sdcard.img" \
+    "$ALIEN_DIR/target/riscv64gc-unknown-linux-musl/release/page-cache" \
+    "::/page-cache"
 printf 'alien isolation block read ok\n' > "$OUT_DIR/rootfs/hello.txt"
 mcopy -i "$OUT_DIR/sdcard.img" "$OUT_DIR/rootfs/hello.txt" "::/hello.txt"
 for app in $USER_APPS $C_APPS; do
@@ -217,6 +234,7 @@ cat > "$OUT_DIR/build-info" <<EOF
 SMP=$QEMU_SMP
 LOG=$LOG
 CRASH=$CRASH
+PAGE_CACHE_TRACE=${QEMU_PAGE_CACHE_TRACE:-0}
 INIT_DOMAINS=$(find "$OUT_DIR/init" -type f | wc -l)
 DISK_DOMAINS=$(find "$OUT_DIR/disk" -type f | wc -l)
 USER_PROGRAMS=$USER_APPS

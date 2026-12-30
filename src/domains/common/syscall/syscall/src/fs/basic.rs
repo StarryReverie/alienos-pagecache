@@ -69,6 +69,52 @@ pub fn sys_write(
     w.map(|x| x as isize)
 }
 
+const READ_CHUNK_SIZE: usize = 64 * 1024;
+
+fn read_chunked(
+    vfs: &Arc<dyn VfsDomain>,
+    task_domain: &Arc<dyn TaskDomain>,
+    file: interface::InodeID,
+    buf: usize,
+    len: usize,
+) -> AlienResult<usize> {
+    let chunk_size = len.min(READ_CHUNK_SIZE);
+    let mut shared_buf = Some(DVec::<u8>::new_uninit(chunk_size));
+    let mut total = 0;
+    while total < len {
+        let remaining = len - total;
+        let request = remaining.min(chunk_size);
+        let input = if request == chunk_size {
+            shared_buf.take().expect("read chunk buffer")
+        } else {
+            DVec::<u8>::new_uninit(request)
+        };
+        let (read_buf, read) = match vfs.vfs_read(file, input) {
+            Ok(result) => result,
+            Err(error) => {
+                if total == 0 {
+                    return Err(error);
+                }
+                break;
+            }
+        };
+        if read > request {
+            return Err(LinuxErrno::EIO);
+        }
+        if read != 0 {
+            task_domain.copy_to_user(buf + total, &read_buf.as_slice()[..read])?;
+            total += read;
+        }
+        if request == chunk_size {
+            shared_buf = Some(read_buf);
+        }
+        if read < request {
+            break;
+        }
+    }
+    Ok(total)
+}
+
 pub fn sys_read(
     vfs: &Arc<dyn VfsDomain>,
     task_domain: &Arc<dyn TaskDomain>,
@@ -77,29 +123,11 @@ pub fn sys_read(
     len: usize,
 ) -> AlienResult<isize> {
     info!("<sys_read> fd: {:?} buf: {:#x} len: {:?}", fd, buf, len);
-    // let now = read_time_us();
     let file = task_domain.get_fd(fd)?;
     if len == 0 {
         return Ok(0);
     }
-    // let get_file_time = read_time_us();
-    // todo!(if DVec.len is 0, talc will panic)
-    let mut tmp_buf = DVec::<u8>::new_uninit(len);
-    let r;
-    (tmp_buf, r) = vfs.vfs_read(file, tmp_buf)?;
-    // let read_file_time = read_time_us();
-    task_domain.copy_to_user(buf, &tmp_buf.as_slice()[..r])?;
-    // let copy_to_user_time = read_time_us();
-    // if len == 4096 {
-    //     println_color!(
-    //         31,
-    //         "sys_read: get_file_time: {}us, read_file_time: {}us, copy_to_user_time: {}us",
-    //         get_file_time - now,
-    //         read_file_time - get_file_time,
-    //         copy_to_user_time - read_file_time
-    //     );
-    // }
-    Ok(r as isize)
+    Ok(read_chunked(vfs, task_domain, file, buf, len)? as isize)
 }
 
 pub fn sys_readv(
