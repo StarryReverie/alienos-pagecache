@@ -95,7 +95,11 @@ impl<T: FatFsProvider + 'static, R: VfsRawMutex + 'static> VfsFsType for FatFs<T
     }
 }
 
+static NEXT_MOUNT_ID: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
 pub struct FatFsSuperBlock<R: VfsRawMutex> {
+    pub(crate) mount_id: u64,
+    pub(crate) next_inode: core::sync::atomic::AtomicU64,
     fat_dev: FatDevice,
     fs_type: Weak<dyn VfsFsType>,
     root: Mutex<R, Option<Arc<dyn VfsInode>>>,
@@ -114,6 +118,8 @@ impl<R: VfsRawMutex + 'static> FatFsSuperBlock<R> {
         let fs = FileSystem::new(device.clone(), fatfs::FsOptions::new()).unwrap();
         let root_disk_dir = Arc::new(Mutex::new(fs.root_dir()));
         let sb = Arc::new(Self {
+            mount_id: NEXT_MOUNT_ID.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
+            next_inode: core::sync::atomic::AtomicU64::new(1),
             fat_dev: device,
             fs_type: Arc::downgrade(fs_type),
             root: Mutex::new(None),

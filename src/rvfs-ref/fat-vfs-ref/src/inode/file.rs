@@ -129,8 +129,8 @@ impl<R: VfsRawMutex + 'static> VfsInode for FatFsFileInode<R> {
         let mode = VfsInodeMode::from(attr.perm, VfsNodeType::File).bits();
         let len = *self.size.lock();
         Ok(VfsFileStat {
-            st_dev: 0,
-            st_ino: 1,
+            st_dev: self.attr.mount_id,
+            st_ino: self.attr.number,
             st_mode: mode,
             st_nlink: 1,
             st_uid: 0,
