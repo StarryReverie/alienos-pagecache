@@ -302,6 +302,9 @@ impl VfsDomain for VfsDomainImpl {
         let old_path = VfsPath::new(system_root_fs(), old_dentry).join(old_path)?;
         let new_path = VfsPath::new(system_root_fs(), new_dentry).join(new_path)?;
         let context = syscontext_for_vfs(fs_info);
+        let _mutation = (page_cache::may_be_fat_parent(&old_path)
+            || page_cache::may_be_fat_parent(&new_path))
+            .then(page_cache::namespace_mutation);
         old_path.rename_to(context, new_path, VfsRenameFlag::from_bits_truncate(flag))?;
         Ok(())
     }
@@ -318,6 +321,7 @@ impl VfsDomain for VfsDomainImpl {
         let path = core::str::from_utf8(&path.as_slice()[..path_len]).unwrap();
         let path = VfsPath::new(system_root_fs(), dentry).join(path)?;
         let flag = UnlinkatFlags::from_bits_truncate(flag as u32);
+        let _mutation = page_cache::may_be_fat_parent(&path).then(page_cache::namespace_mutation);
         if flag.contains(UnlinkatFlags::AT_REMOVEDIR) {
             path.rmdir()?;
         } else {

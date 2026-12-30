@@ -3,6 +3,8 @@
 
 Scenarios:
     baseline   two harts, boot to shell
+    page-cache two harts, VFS cache fills, hits, and file mutation
+    fat-identity two harts, independent FAT opens and file identity
     smp-1      one hart
     smp-2      two harts
     smp-4      four harts
@@ -52,6 +54,7 @@ class Scenario:
     smp: int
     disk_load: bool = False
     crash: bool = False
+    page_cache_trace: bool = False
     marker: str = "M1_OK"
     # Ordered (command, expected regex) pairs sent to the shell.
     commands: tuple[tuple[str, str], ...] = ()
@@ -75,6 +78,21 @@ class Scenario:
 
 
 SCENARIOS = {
+    "page-cache": Scenario(
+        "page-cache",
+        2,
+        page_cache_trace=True,
+        commands=(
+            ("/tests/page-cache", r"(?m)^PAGE_CACHE_OK\s*$"),
+        ),
+    ),
+    "fat-identity": Scenario(
+        "fat-identity",
+        2,
+        commands=(
+            ("/tests/fat-identity", r"(?m)^FAT_IDENTITY_OK\s*$"),
+        ),
+    ),
     "baseline": Scenario("baseline", 2),
     "smp-1": Scenario("smp-1", 1, marker="M1_SMP1_OK"),
     "smp-2": Scenario("smp-2", 2, marker="M1_SMP2_OK"),
@@ -131,6 +149,8 @@ ALIASES = {
         "smp-8",
         "disk-load",
         "fat-write",
+        "fat-identity",
+        "page-cache",
         "blk-crash",
         "block-swap",
     ],
@@ -180,13 +200,14 @@ def resolve(names: list[str]) -> list[Scenario]:
     return resolved
 
 
-def image_dir(smp: int, crash: bool = False) -> Path:
-    name = f"crash-smp-{smp}" if crash else f"smp-{smp}"
+def image_dir(smp: int, crash: bool = False, page_cache_trace: bool = False) -> Path:
+    prefix = "cache-" if page_cache_trace else "crash-" if crash else ""
+    name = f"{prefix}smp-{smp}"
     return ALIEN / "build" / name
 
 
-def image_ok(smp: int, log_level: str, crash: bool = False) -> bool:
-    out = image_dir(smp, crash)
+def image_ok(smp: int, log_level: str, crash: bool, page_cache_trace: bool) -> bool:
+    out = image_dir(smp, crash, page_cache_trace)
     if not all(
         (out / name).is_file()
         for name in ("kernel", "initramfs.cpio.gz", "sdcard.img")
@@ -204,6 +225,7 @@ def image_ok(smp: int, log_level: str, crash: bool = False) -> bool:
         values.get("SMP") == str(smp)
         and values.get("LOG") == log_level
         and values.get("CRASH", "0") == ("1" if crash else "0")
+        and values.get("PAGE_CACHE_TRACE", "0") == str(int(page_cache_trace))
     )
 
 
@@ -245,7 +267,7 @@ def verify_disk_file(out: Path, spec: tuple[str, str]) -> None:
         raise RuntimeError(f"{name}: expected {expected!r}, got {actual!r}")
 
 
-def build_image(smp: int, log_level: str, crash: bool = False) -> None:
+def build_image(smp: int, log_level: str, crash: bool, page_cache_trace: bool) -> None:
     command = [
         str(BUILD),
         "--smp",
@@ -253,12 +275,15 @@ def build_image(smp: int, log_level: str, crash: bool = False) -> None:
         "--log",
         log_level,
         "--out",
-        str(image_dir(smp, crash)),
+        str(image_dir(smp, crash, page_cache_trace)),
     ]
     if crash:
         command.append("--crash")
     print(f"build: smp={smp} log={log_level} crash={int(crash)}")
-    result = subprocess.run(command, cwd=ROOT)
+    result = subprocess.run(
+        command, cwd=ROOT,
+        env={**os.environ, "QEMU_PAGE_CACHE_TRACE": str(int(page_cache_trace))},
+    )
     if result.returncode != 0:
         raise SystemExit(f"build failed for smp={smp}")
 
@@ -266,11 +291,12 @@ def build_image(smp: int, log_level: str, crash: bool = False) -> None:
 def run_scenario(
     scenario: Scenario, args: argparse.Namespace, log_path: Path
 ) -> None:
-    out = image_dir(scenario.smp, scenario.crash)
+    out = image_dir(scenario.smp, scenario.crash, scenario.page_cache_trace)
     env = os.environ.copy()
     env.update(
         {
             "QEMU_TIMEOUT": "0",
+            "QEMU_HOST_FORWARD": "0",
             "QEMU_SMP": str(scenario.smp),
             "OUT_DIR": str(out),
         }
@@ -320,6 +346,8 @@ def run_scenario(
                 rf"(?m)^{re.escape(scenario.marker)}\s*$", args.command_timeout
             )
             text = session.text()
+            if scenario.page_cache_trace:
+                verify_page_cache(text)
             fatal = ["Kernel panic"]
             if not scenario.allow_domain_panic:
                 fatal.append("panicked at")
@@ -332,6 +360,20 @@ def run_scenario(
             raise
     if scenario.disk_file is not None:
         verify_disk_file(out, scenario.disk_file)
+
+
+def verify_page_cache(console: str) -> None:
+    cold = console.split("PAGE_CACHE_COLD", 1)[1].split("PAGE_CACHE_WARM", 1)[0]
+    warm = console.split("PAGE_CACHE_WARM", 1)[1].split("PAGE_CACHE_MUTATE", 1)[0]
+    modified = console.split("PAGE_CACHE_MUTATE", 1)[1].split("PAGE_CACHE_OK", 1)[0]
+    fills = r"VFS_PAGE_CACHE_FILL (\d+)"
+    hits = r"VFS_PAGE_CACHE_HIT (\d+)"
+    if re.findall(fills, cold) != ["0", "1"]:
+        raise RuntimeError(f"unexpected cold fills: {re.findall(fills, cold)!r}")
+    if re.findall(fills, warm) or re.findall(hits, warm) != ["0", "1"]:
+        raise RuntimeError("warm read did not reuse both VFS pages")
+    if re.findall(fills, modified) != ["1", "1"]:
+        raise RuntimeError("write and truncate did not each refill just the affected page")
 
 
 def main() -> int:
@@ -354,20 +396,20 @@ def main() -> int:
 
     args.log_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    built: set[tuple[int, bool]] = set()
+    built: set[tuple[int, bool, bool]] = set()
     failures: list[str] = []
 
     for scenario in scenarios:
         print(f"\n[{scenario.name}] {scenario.title}")
         try:
-            key = (scenario.smp, scenario.crash)
+            key = (scenario.smp, scenario.crash, scenario.page_cache_trace)
             if args.build and key not in built:
-                build_image(scenario.smp, args.log_level, scenario.crash)
+                build_image(scenario.smp, args.log_level, scenario.crash, scenario.page_cache_trace)
                 built.add(key)
-            elif not image_ok(scenario.smp, args.log_level, scenario.crash):
+            elif not image_ok(scenario.smp, args.log_level, scenario.crash, scenario.page_cache_trace):
                 if not args.build:
                     raise RuntimeError(
-                        f"image {image_dir(scenario.smp, scenario.crash)} is "
+                        f"image {image_dir(scenario.smp, scenario.crash, scenario.page_cache_trace)} is "
                         f"missing or was built with different SMP/log/crash "
                         f"settings; rerun with --build"
                     )
