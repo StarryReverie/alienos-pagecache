@@ -4,7 +4,9 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-None. The [parallel Cargo builds](records/2026-12-31-parallel-cargo-build/goal.md) stage is [closed](records/2026-12-31-parallel-cargo-build/summary.md) on its local stage branch. It unified the kernel/domain ecosystem into `src/Cargo.toml`/`src/Cargo.lock`, grouped domain builds per configuration, removed the global Cargo adapter lock in favor of per-target-directory locking, and verified fresh/warm/incremental builds plus the full available QEMU suite.
+The [VFS mmap page cache](records/2026-12-31-vfs-mmap-page-cache/goal.md) stage is in design review on `vfs-mmap-page-cache`. Review the [mapping and reclaim protocol](records/2026-12-31-vfs-mmap-page-cache/design.md) before implementation.
+
+The [parallel Cargo builds](records/2026-12-31-parallel-cargo-build/goal.md) stage is [closed](records/2026-12-31-parallel-cargo-build/summary.md) and merged into `main`. It unified the kernel/domain ecosystem into `src/Cargo.toml`/`src/Cargo.lock`, grouped domain builds per configuration, removed the global Cargo adapter lock in favor of per-target-directory locking, and verified fresh/warm/incremental builds plus the full available QEMU suite.
 
 The previous [frame-backed VFS page cache](records/2026-12-31-frame-backed-page-cache/goal.md) stage is [closed (partial)](records/2026-12-31-frame-backed-page-cache/summary.md) and merged into `main`; asynchronous parked-waiter cancellation and task-id reuse remain follow-up.
 
@@ -36,6 +38,6 @@ The previous [Meson builds and pytest integration tests](records/2026-12-31-meso
 
 ## Next stage and long-term direction
 
-The next planned stage connects read-only file-backed `mmap(MAP_PRIVATE, PROT_READ)` faults to the VFS cache frames, with mapping lifetime, rmap, revocation, and TLB invalidation rules. A later stage will separate fixed and active page-cache pools and define capacity/reclaim behavior for mapped pages.
+The current stage targets the connection of read-only file-backed `mmap(MAP_PRIVATE, PROT_READ)` faults to the VFS cache frames, with mapping lifetime, rmap, revocation, and TLB invalidation rules. This stage must reclaim mapped frames under the existing shared budget: revoke all resident aliases, complete remote TLB invalidation, reuse the frame, and preserve the virtual region for refault. Separate capacity limits for fixed and active pools remain later work.
 
 The long-term framework collects read and file-fault events in the kernel, publishes access patterns to a customizable user-space policy runtime, routes by file path, and accepts prefetch and eviction recommendations. The first application is reducing embedded small-LLM weight-loading latency. eBPF is a later event-collection option. Swap and LLM KV-cache management are outside this disk file-cache project.
