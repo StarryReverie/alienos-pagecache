@@ -62,7 +62,7 @@ fn read_crossing(file: &mut File, expected: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn run_offset_check() -> io::Result<()> {
+fn run_offset() -> io::Result<()> {
     let path = unused_test_path("shared")?;
     let bytes: Vec<u8> = (0..2 * PAGE_SIZE + 17)
         .map(|i| ((i * 3) % 251) as u8)
@@ -72,6 +72,7 @@ fn run_offset_check() -> io::Result<()> {
     let mut second = first.try_clone()?;
     let split = PAGE_SIZE / 2;
     let mut head = vec![0; split];
+    println!("PAGE_CACHE_OFFSET_BEGIN");
     assert_eq!(first.read(&mut head)?, split);
     assert_eq!(head, bytes[..split]);
     let mut next = vec![0; PAGE_SIZE];
@@ -82,6 +83,101 @@ fn run_offset_check() -> io::Result<()> {
         (split + PAGE_SIZE) as u64
     );
     assert_eq!(first.read(&mut [])?, 0);
+    println!("PAGE_CACHE_OFFSET_OK");
+    Ok(())
+}
+
+fn run_basic() -> io::Result<()> {
+    let path = unused_test_path("basic")?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE + 5).map(|i| (i % 251) as u8).collect();
+    create_with(&path, &bytes)?;
+    let mut file = File::open(&path)?;
+    println!("PAGE_CACHE_BASIC_BEGIN");
+    assert_eq!(file.read(&mut [])?, 0);
+    file.seek(SeekFrom::Start(13))?;
+    let mut middle = vec![0; 100];
+    assert_eq!(file.read(&mut middle)?, 100);
+    assert_eq!(middle, bytes[13..113]);
+    read_crossing(&mut file, &bytes[PAGE_SIZE - 3..])?;
+    assert_eq!(file.read(&mut [0; 1])?, 0);
+
+    let tail_path = unused_test_path("basic-tail")?;
+    let tail: Vec<u8> = (0..PAGE_SIZE + 2).map(|i| (i % 241) as u8).collect();
+    create_with(&tail_path, &tail)?;
+    let mut tail_file = File::open(&tail_path)?;
+    read_crossing(&mut tail_file, &tail[PAGE_SIZE - 3..PAGE_SIZE + 2])?;
+    assert_eq!(tail_file.read(&mut [0; 1])?, 0);
+    println!("PAGE_CACHE_BASIC_OK");
+    Ok(())
+}
+
+fn run_reuse() -> io::Result<()> {
+    let path = unused_test_path("reuse")?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE + 5).map(|i| (i % 251) as u8).collect();
+    create_with(&path, &bytes)?;
+    let mut first = File::open(&path)?;
+    let mut second = File::open(&path)?;
+    let expected = &bytes[PAGE_SIZE - 3..];
+    println!("PAGE_CACHE_REUSE_BEGIN");
+    read_crossing(&mut first, expected)?;
+    println!("PAGE_CACHE_REUSE_WARM");
+    read_crossing(&mut second, expected)?;
+    println!("PAGE_CACHE_REUSE_OK");
+    Ok(())
+}
+
+fn run_mutation() -> io::Result<()> {
+    let path = unused_test_path("mutation")?;
+    let mut writer = OpenOptions::new()
+        .create(true)
+        .mode(0o600)
+        .write(true)
+        .open(&path)?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE + 5).map(|i| (i % 251) as u8).collect();
+    writer.write_all(&bytes)?;
+    let mut first = File::open(&path)?;
+    let mut second = File::open(&path)?;
+    let expected = &bytes[PAGE_SIZE - 3..];
+    println!("PAGE_CACHE_MUTATION_BEGIN");
+    read_crossing(&mut first, expected)?;
+    println!("PAGE_CACHE_MUTATION_WRITE");
+    writer.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    writer.write_all(b"fresh")?;
+    let mut updated = expected.to_vec();
+    updated[3..].copy_from_slice(b"fresh");
+    read_crossing(&mut second, &updated)?;
+    println!("PAGE_CACHE_MUTATION_TRUNCATE");
+    writer.set_len((PAGE_SIZE + 2) as u64)?;
+    read_crossing(&mut first, &updated[..5])?;
+    assert_eq!(first.read(&mut [0; 1])?, 0);
+    println!("PAGE_CACHE_MUTATION_OK");
+    Ok(())
+}
+
+fn run_large() -> io::Result<()> {
+    let large_path = unused_test_path("large")?;
+    let mut writer = OpenOptions::new()
+        .create(true)
+        .mode(0o600)
+        .write(true)
+        .open(&large_path)?;
+    let large_file: Vec<u8> = (0..LARGE_READ_SIZE).map(|i| (i % 239) as u8).collect();
+    writer.write_all(&large_file)?;
+    let mut large = File::open(&large_path)?;
+    let mut large_read = vec![0; LARGE_READ_SIZE];
+    println!("PAGE_CACHE_LARGE_BEGIN");
+    assert_eq!(large.read(&mut large_read)?, LARGE_READ_SIZE);
+    assert_eq!(large_read, large_file);
+    assert_eq!(
+        large.seek(SeekFrom::Current(0))?,
+        LARGE_READ_SIZE as u64
+    );
+    assert_eq!(large.read(&mut [0; 1])?, 0);
+    assert_eq!(
+        large.seek(SeekFrom::Current(0))?,
+        LARGE_READ_SIZE as u64
+    );
+    println!("PAGE_CACHE_LARGE_OK");
     Ok(())
 }
 
@@ -117,63 +213,6 @@ fn run_pressure() -> io::Result<()> {
         handle.join().unwrap();
     }
     println!("PAGE_CACHE_PRESSURE_OK");
-    Ok(())
-}
-
-fn run_main() -> io::Result<()> {
-    run_offset_check()?;
-    let path = unused_test_path("small")?;
-    let mut writer = OpenOptions::new()
-        .create(true)
-        .mode(0o600)
-        .write(true)
-        .open(&path)?;
-    let bytes: Vec<u8> = (0..PAGE_SIZE + 5).map(|i| (i % 251) as u8).collect();
-    writer.write_all(&bytes)?;
-
-    let mut first = File::open(&path)?;
-    let mut second = File::open(&path)?;
-    let expected = &bytes[PAGE_SIZE - 3..];
-    println!("PAGE_CACHE_COLD");
-    read_crossing(&mut first, expected)?;
-    assert_eq!(first.read(&mut [0; 1])?, 0);
-    println!("PAGE_CACHE_WARM");
-    read_crossing(&mut second, expected)?;
-    println!("PAGE_CACHE_MUTATE");
-
-    writer.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
-    writer.write_all(b"fresh")?;
-    let mut updated = expected.to_vec();
-    updated[3..].copy_from_slice(b"fresh");
-    read_crossing(&mut second, &updated)?;
-
-    writer.set_len((PAGE_SIZE + 2) as u64)?;
-    read_crossing(&mut first, &updated[..5])?;
-    assert_eq!(first.read(&mut [0; 1])?, 0);
-
-    let large_path = unused_test_path("large")?;
-    let mut large_writer = OpenOptions::new()
-        .create(true)
-        .mode(0o600)
-        .write(true)
-        .open(&large_path)?;
-    let large_file: Vec<u8> = (0..LARGE_READ_SIZE).map(|i| (i % 239) as u8).collect();
-    large_writer.write_all(&large_file)?;
-    let mut large = File::open(&large_path)?;
-    let mut large_read = vec![0; LARGE_READ_SIZE];
-    println!("PAGE_CACHE_LARGE_READ");
-    assert_eq!(large.read(&mut large_read)?, LARGE_READ_SIZE);
-    assert_eq!(large_read, large_file);
-    assert_eq!(
-        large.seek(SeekFrom::Current(0))?,
-        LARGE_READ_SIZE as u64
-    );
-    assert_eq!(large.read(&mut [0; 1])?, 0);
-    assert_eq!(
-        large.seek(SeekFrom::Current(0))?,
-        LARGE_READ_SIZE as u64
-    );
-    println!("PAGE_CACHE_OK");
     Ok(())
 }
 
@@ -375,6 +414,11 @@ fn run_identity() -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("basic") => run_basic(),
+        Some("offset") => run_offset(),
+        Some("reuse") => run_reuse(),
+        Some("mutation") => run_mutation(),
+        Some("large") => run_large(),
         Some("concurrent") => run_concurrent(),
         Some("pressure") => run_pressure(),
         Some("fail-io") => run_fail_io(),
@@ -383,6 +427,9 @@ fn main() -> io::Result<()> {
         Some("mutate") => run_mutate(),
         Some("namespace") => run_namespace(),
         Some("identity") => run_identity(),
-        _ => run_main(),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "usage: page-cache <basic|offset|reuse|mutation|large|concurrent|pressure|fail-io|fail-alloc|failure|mutate|namespace|identity>",
+        )),
     }
 }
