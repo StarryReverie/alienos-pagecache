@@ -47,6 +47,25 @@ impl CoreFunction for DomainSyscall {
         mem::free_frames(p, n);
     }
 
+    fn sys_try_alloc_frame(&self, domain_id: u64, n: usize) -> Option<corelib::RawFrame> {
+        let n = n.next_power_of_two();
+        let page = mem::try_alloc_frames(n)?;
+        let paddr = page as usize;
+        let kaddr = mem::phys_to_kern_virt(paddr);
+        DOMAIN_RESOURCE
+            .lock()
+            .insert_page_map(domain_id, (paddr >> FRAME_BITS, n));
+        Some(corelib::RawFrame { paddr, kaddr })
+    }
+
+    fn sys_free_frame(&self, domain_id: u64, frame: corelib::RawFrame, n: usize) {
+        let n = n.next_power_of_two();
+        DOMAIN_RESOURCE
+            .lock()
+            .free_page_map(domain_id, frame.paddr >> FRAME_BITS);
+        mem::free_frames(frame.paddr as *mut u8, n);
+    }
+
     fn sys_write_console(&self, s: &str) {
         iprint!("{}", s);
     }

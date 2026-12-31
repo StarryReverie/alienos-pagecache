@@ -5,6 +5,19 @@ import re
 FILLS = r"VFS_PAGE_CACHE_FILL (\d+)"
 HITS = r"VFS_PAGE_CACHE_HIT (\d+)"
 REJECTS = r"VFS_PAGE_CACHE_REJECT (\d+)"
+STAT_FIELDS = (
+    "ready",
+    "loading",
+    "retired",
+    "pinned",
+    "resident_pages",
+    "resident_bytes",
+    "failed",
+    "hits",
+    "misses",
+    "evictions",
+    "invalidations",
+)
 
 
 def section(console: str, begin: str, end: str) -> str:
@@ -30,3 +43,13 @@ def rejects(text: str) -> list[str]:
 
 def cache_events(text: str) -> list[str]:
     return re.findall(r"VFS_PAGE_CACHE_(?:FILL|HIT|REJECT)", text)
+
+
+def stats(text: str) -> list[dict[str, int]]:
+    entries = []
+    pattern = r"VFS_PAGE_CACHE_STATS " + " ".join(
+        rf"{field}=(\d+)" for field in STAT_FIELDS
+    )
+    for match in re.finditer(pattern, text):
+        entries.append(dict(zip(STAT_FIELDS, (int(value) for value in match.groups()))))
+    return entries

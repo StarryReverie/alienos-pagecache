@@ -18,6 +18,7 @@ def test_meson_graph_configures_qemu_targets(tmp_path: Path):
     manifest = json.loads((build / "image-manifest.json").read_text())
     assert "qemu-smp-1" in manifest["qemu"]
     assert "qemu-trace-smp-2" in manifest["qemu"]
+    assert "qemu-trace-smp-8" in manifest["qemu"]
     assert "qemu-crash-smp-2" in manifest["qemu"]
     assert "k3-diag-smp-1" in manifest["k3"]
     assert "k3-shell-smp-16" in manifest["k3"]

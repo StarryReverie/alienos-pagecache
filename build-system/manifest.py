@@ -28,13 +28,13 @@ def main() -> int:
             "initramfs": "qemu_initramfs_normal.cpio.gz",
             "disk": "qemu_disk_base.img",
         }
-    manifest["qemu"]["qemu-trace-smp-2"] = {
-        "platform": "qemu",
-        "smp": 2,
-        "kernel": "qemu_kernel_smp_2",
-        "initramfs": "qemu_initramfs_trace.cpio.gz",
-        "disk": "qemu_disk_base.img",
-    }
+        manifest["qemu"][f"qemu-trace-smp-{harts}"] = {
+            "platform": "qemu",
+            "smp": harts,
+            "kernel": f"qemu_kernel_smp_{harts}",
+            "initramfs": "qemu_initramfs_trace.cpio.gz",
+            "disk": "qemu_disk_base.img",
+        }
     manifest["qemu"]["qemu-crash-smp-2"] = {
         "platform": "qemu",
         "smp": 2,

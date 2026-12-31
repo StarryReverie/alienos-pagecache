@@ -2,7 +2,9 @@
 
 The integration tests use `tests/<platform>/<category>/test_<behavior>.py`.
 Image targets describe build configuration (`qemu-smp-4`, `qemu-trace-smp-2`,
-`k3-shell-smp-16`); pytest node names and files describe behavior.
+`k3-shell-smp-16`); trace aliases exist for each configured QEMU hart count and
+reuse the corresponding kernel artifact and trace initramfs. pytest node names
+and files describe behavior.
 
 ## Commands
 
@@ -57,7 +59,8 @@ tests/qemu/
               test_mutation,test_large_read,test_concurrent_fill,
               test_pressure,test_fail_io,test_fail_alloc,test_fail_waiter,
               test_mutation_race,test_namespace_coherence,
-              test_uncertain_identity}.py
+              test_uncertain_identity,test_retired_page,test_cache_stats,
+              test_capacity_bypass,test_wake_before_wait,test_waiter_smp}.py
   storage/{test_fat_identity,test_fat_write_readback}.py
   domains/{test_vfs_domain_load,test_reject_fs_domain_replace,
            test_block_domain_replace}.py

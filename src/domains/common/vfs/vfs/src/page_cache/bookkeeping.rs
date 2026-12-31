@@ -1,9 +1,13 @@
-//! Bounded page bookkeeping with reservation, pin, and range invalidation state.
+//! Bounded frame-backed page bookkeeping with generation references,
+//! single-flight loading, retired pages, and ordered invalidation.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    vec::Vec,
 };
+
+use basic::{config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FileIdentity {
@@ -24,147 +28,508 @@ impl PageKey {
     }
 }
 
-pub(crate) struct PageCache<T> {
-    capacity: usize,
-    next_fill: u64,
-    entries: BTreeMap<PageKey, Entry<T>>,
-    victims: BTreeSet<(u64, PageKey)>,
-    detached: BTreeMap<u64, usize>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageInfo {
+    pub pa: usize,
+    pub kva: usize,
+    pub key: PageKey,
+    pub page_idx: u64,
+    pub generation: u64,
 }
 
-struct Entry<T> {
-    fill: u64,
-    data: Option<Arc<T>>,
+pub(crate) struct CachedPage {
+    info: PageInfo,
+    frame: FrameTracker,
+    valid_len: usize,
+}
+
+impl CachedPage {
+    fn new(key: PageKey, generation: u64, frame: FrameTracker, valid_len: usize) -> Self {
+        let info = PageInfo {
+            pa: frame.start_phy_addr().as_usize(),
+            kva: frame.start_virt_addr().as_usize(),
+            key,
+            page_idx: key.index,
+            generation,
+        };
+        Self {
+            info,
+            frame,
+            valid_len,
+        }
+    }
+
+    fn copy_to(&self, within: usize, output: &mut [u8]) -> (usize, bool) {
+        if within >= self.valid_len {
+            return (0, true);
+        }
+        let count = output.len().min(self.valid_len.saturating_sub(within));
+        if count != 0 {
+            let bytes = self.frame.as_slice_with::<u8>(0);
+            output[..count].copy_from_slice(&bytes[within..within + count]);
+        }
+        let eof = count == 0 || (self.valid_len < FRAME_SIZE && within + count == self.valid_len);
+        (count, eof)
+    }
+}
+
+pub(crate) struct PageToken {
+    pub(crate) page: Arc<CachedPage>,
+}
+
+impl PageToken {
+    pub(crate) fn copy_to(&self, within: usize, output: &mut [u8]) -> (usize, bool) {
+        self.page.copy_to(within, output)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CacheStats {
+    pub ready: usize,
+    pub loading: usize,
+    pub retired: usize,
+    pub pinned: usize,
+    pub resident_pages: usize,
+    pub resident_bytes: usize,
+    pub failed: u64,
+    pub hits: u64,
+    pub misses: u64,
+    pub evictions: u64,
+    pub invalidations: u64,
+}
+
+pub(crate) enum WaitOutcome {
+    Ready(PageToken),
+    Retry,
+}
+
+pub(crate) struct WaitTicket {
+    tid: usize,
+    outcome: Mutex<Option<WaitOutcome>>,
+}
+
+impl WaitTicket {
+    pub(crate) fn new(tid: usize) -> Arc<Self> {
+        Arc::new(Self {
+            tid,
+            outcome: Mutex::new(None),
+        })
+    }
+
+    fn complete_ready(&self, page: &Arc<CachedPage>) {
+        *self.outcome.lock() = Some(WaitOutcome::Ready(PageToken { page: page.clone() }));
+    }
+
+    fn complete_retry(&self) {
+        *self.outcome.lock() = Some(WaitOutcome::Retry);
+    }
+
+    pub(crate) fn take(&self) -> Option<WaitOutcome> {
+        self.outcome.lock().take()
+    }
+}
+
+struct LiveEntry {
+    generation: u64,
+    page: Option<Arc<CachedPage>>,
+    pins: usize,
+    seq: Option<u64>,
+}
+
+struct RetiredEntry {
+    page: Arc<CachedPage>,
     pins: usize,
 }
 
-pub(crate) enum Lookup<T> {
-    Ready(PinnedPage<T>),
-    Loading,
-    Fill(u64),
-    Full,
-}
-
-#[must_use = "return the pin to the cache after copying"]
-pub(crate) struct PinnedPage<T> {
+struct LoadingSlot {
     key: PageKey,
-    fill: u64,
-    data: Arc<T>,
+    waiters: Vec<Arc<WaitTicket>>,
+    invalidated: bool,
 }
 
-impl<T> PinnedPage<T> {
-    pub fn data(&self) -> &T {
-        &self.data
-    }
+pub(crate) enum Lookup {
+    Ready(PageToken),
+    Loading(u64),
+    Absent,
 }
 
-impl<T> PageCache<T> {
+pub(crate) struct Admission {
+    pub generation: u64,
+    pub frame: Option<FrameTracker>,
+    pub discard: Option<Arc<CachedPage>>,
+}
+
+pub(crate) enum Admit {
+    Reserved(Admission),
+    Full,
+    GenerationExhausted,
+}
+
+pub(crate) enum CompleteSuccess {
+    Published(PageToken),
+    Invalidated(FrameTracker),
+    Stale(FrameTracker),
+}
+
+pub(crate) struct Completion {
+    pub result: CompleteSuccess,
+    pub wake: Vec<usize>,
+    pub tickets: Vec<Arc<WaitTicket>>,
+}
+
+pub(crate) struct FailureCompletion {
+    pub wake: Vec<usize>,
+    pub tickets: Vec<Arc<WaitTicket>>,
+}
+
+pub(crate) struct PageCache {
+    capacity: usize,
+    next_generation: u64,
+    next_seq: u64,
+    entries: BTreeMap<PageKey, LiveEntry>,
+    loading: BTreeMap<u64, LoadingSlot>,
+    retired: BTreeMap<u64, RetiredEntry>,
+    victims: BTreeSet<(u64, PageKey)>,
+    ready: usize,
+    pinned: usize,
+    failed: u64,
+    hits: u64,
+    misses: u64,
+    evictions: u64,
+    invalidations: u64,
+}
+
+impl PageCache {
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
-            next_fill: 0,
+            next_generation: 0,
+            next_seq: 0,
             entries: BTreeMap::new(),
+            loading: BTreeMap::new(),
+            retired: BTreeMap::new(),
             victims: BTreeSet::new(),
-            detached: BTreeMap::new(),
+            ready: 0,
+            pinned: 0,
+            failed: 0,
+            hits: 0,
+            misses: 0,
+            evictions: 0,
+            invalidations: 0,
         }
     }
 
-    pub fn lookup(&mut self, key: PageKey) -> Lookup<T> {
-        if let Some(entry) = self.entries.get_mut(&key) {
-            let Some(data) = &entry.data else {
-                return Lookup::Loading;
-            };
-            if entry.pins == 0 {
-                self.victims.remove(&(entry.fill, key));
+    pub fn record_miss(&mut self) {
+        self.misses = self.misses.saturating_add(1);
+    }
+
+    pub fn record_hit(&mut self) {
+        self.hits = self.hits.saturating_add(1);
+    }
+
+    pub fn stats(&self) -> CacheStats {
+        let resident_pages = self.ready + self.loading.len() + self.retired.len();
+        CacheStats {
+            ready: self.ready,
+            loading: self.loading.len(),
+            retired: self.retired.len(),
+            pinned: self.pinned,
+            resident_pages,
+            resident_bytes: resident_pages * FRAME_SIZE,
+            failed: self.failed,
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+            invalidations: self.invalidations,
+        }
+    }
+
+    pub fn lookup(&mut self, key: PageKey) -> Lookup {
+        let Some(entry) = self.entries.get_mut(&key) else {
+            return Lookup::Absent;
+        };
+        if entry.page.is_none() {
+            return Lookup::Loading(entry.generation);
+        }
+        if entry.pins == 0 {
+            self.pinned += 1;
+            if let Some(seq) = entry.seq.take() {
+                self.victims.remove(&(seq, key));
             }
-            entry.pins += 1;
-            return Lookup::Ready(PinnedPage {
-                key,
-                fill: entry.fill,
-                data: data.clone(),
-            });
         }
-        if self.entries.len() + self.detached.len() >= self.capacity {
-            let Some((_, victim)) = self.victims.pop_first() else {
-                return Lookup::Full;
+        entry.pins += 1;
+        self.hits = self.hits.saturating_add(1);
+        let page = entry.page.as_ref().expect("ready entry has page").clone();
+        Lookup::Ready(PageToken { page })
+    }
+
+    fn next_generation(&mut self) -> Option<u64> {
+        let generation = self.next_generation;
+        self.next_generation = generation.checked_add(1)?;
+        Some(generation)
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.wrapping_add(1);
+        seq
+    }
+
+    pub fn admit(&mut self, key: PageKey) -> Admit {
+        let Some(generation) = self.next_generation() else {
+            return Admit::GenerationExhausted;
+        };
+        let mut frame = None;
+        let mut discard = None;
+        let resident = self.ready + self.loading.len() + self.retired.len();
+        if resident >= self.capacity {
+            let Some((seq, victim_key)) = self.victims.pop_first() else {
+                return Admit::Full;
             };
-            self.entries.remove(&victim);
+            let removed = self.entries.remove(&victim_key);
+            match removed {
+                Some(entry)
+                    if entry.page.is_some() && entry.pins == 0 && entry.seq == Some(seq) =>
+                {
+                    self.ready -= 1;
+                    self.evictions = self.evictions.saturating_add(1);
+                    let page = entry.page.expect("ready entry has page");
+                    match Arc::try_unwrap(page) {
+                        Ok(page) => frame = Some(page.frame),
+                        Err(page) => discard = Some(page),
+                    }
+                }
+                Some(entry) => {
+                    // Restore an entry if a victim invariant was violated.
+                    self.entries.insert(victim_key, entry);
+                    return Admit::Full;
+                }
+                None => return Admit::Full,
+            }
         }
-        let fill = self.next_fill;
-        self.next_fill = fill
-            .checked_add(1)
-            .expect("page fill identifiers exhausted");
         self.entries.insert(
             key,
-            Entry {
-                fill,
-                data: None,
+            LiveEntry {
+                generation,
+                page: None,
                 pins: 0,
+                seq: None,
             },
         );
-        Lookup::Fill(fill)
+        self.loading.insert(
+            generation,
+            LoadingSlot {
+                key,
+                waiters: Vec::new(),
+                invalidated: false,
+            },
+        );
+        Admit::Reserved(Admission {
+            generation,
+            frame,
+            discard,
+        })
     }
 
-    pub fn complete(&mut self, key: PageKey, fill: u64, data: Option<T>) -> bool {
-        if self.detached.remove(&fill).is_some() {
-            return false;
-        }
-        let Some(entry) = self.entries.get_mut(&key) else {
-            return false;
-        };
-        if entry.fill != fill || entry.data.is_some() {
-            return false;
-        }
-        if let Some(data) = data {
-            entry.data = Some(Arc::new(data));
-            self.victims.insert((fill, key));
+    pub fn add_waiter(&mut self, generation: u64, ticket: Arc<WaitTicket>) -> bool {
+        if let Some(slot) = self.loading.get_mut(&generation) {
+            slot.waiters.push(ticket);
             true
         } else {
-            self.entries.remove(&key);
             false
         }
     }
 
-    pub fn release(&mut self, page: PinnedPage<T>) {
-        let PinnedPage { key, fill, data } = page;
-        drop(data);
-        if let Some(entry) = self
+    pub fn release(&mut self, page: &Arc<CachedPage>) -> Option<Arc<CachedPage>> {
+        let key = page.info.key;
+        let generation = page.info.generation;
+        let seq = self.next_seq();
+        if let Some(entry) = self.entries.get_mut(&key) {
+            let matches = entry
+                .page
+                .as_ref()
+                .map_or(false, |live| Arc::ptr_eq(live, page))
+                && entry.generation == generation;
+            if matches {
+                if entry.pins != 0 {
+                    entry.pins -= 1;
+                    if entry.pins == 0 {
+                        self.pinned -= 1;
+                        entry.seq = Some(seq);
+                        self.victims.insert((seq, key));
+                    }
+                }
+                return None;
+            }
+        }
+        if let Some(entry) = self.retired.get_mut(&generation) {
+            if entry.page.info.key == key && Arc::ptr_eq(&entry.page, page) {
+                if entry.pins != 0 {
+                    entry.pins -= 1;
+                    if entry.pins == 0 {
+                        self.pinned -= 1;
+                        let removed = self.retired.remove(&generation);
+                        return removed.map(|entry| entry.page);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    pub fn complete_success(
+        &mut self,
+        key: PageKey,
+        generation: u64,
+        frame: FrameTracker,
+        valid_len: usize,
+        publish_allowed: bool,
+    ) -> Completion {
+        let Some(slot) = self.loading.remove(&generation) else {
+            return Completion {
+                result: CompleteSuccess::Stale(frame),
+                wake: Vec::new(),
+                tickets: Vec::new(),
+            };
+        };
+        let live_matches = self.entries.get(&key).map_or(false, |entry| {
+            entry.generation == generation && entry.page.is_none()
+        });
+        if !publish_allowed || slot.invalidated || !live_matches || slot.key != key {
+            for ticket in &slot.waiters {
+                ticket.complete_retry();
+            }
+            let wake = slot.waiters.iter().map(|ticket| ticket.tid).collect();
+            return Completion {
+                result: CompleteSuccess::Invalidated(frame),
+                wake,
+                tickets: slot.waiters,
+            };
+        }
+        let page = Arc::new(CachedPage::new(key, generation, frame, valid_len));
+        let waiter_count = slot.waiters.len();
+        let pins = waiter_count.saturating_add(1);
+        self.entries.insert(
+            key,
+            LiveEntry {
+                generation,
+                page: Some(page.clone()),
+                pins,
+                seq: None,
+            },
+        );
+        self.ready += 1;
+        self.pinned += 1;
+        let loader = PageToken { page: page.clone() };
+        let mut wake = Vec::with_capacity(waiter_count);
+        for ticket in &slot.waiters {
+            ticket.complete_ready(&page);
+            wake.push(ticket.tid);
+        }
+        Completion {
+            result: CompleteSuccess::Published(loader),
+            wake,
+            tickets: slot.waiters,
+        }
+    }
+
+    pub fn complete_failure(&mut self, key: PageKey, generation: u64) -> FailureCompletion {
+        self.failed = self.failed.saturating_add(1);
+        let Some(slot) = self.loading.remove(&generation) else {
+            return FailureCompletion {
+                wake: Vec::new(),
+                tickets: Vec::new(),
+            };
+        };
+        if slot.key == key {
+            if let Some(entry) = self.entries.get(&key) {
+                if entry.generation == generation && entry.page.is_none() {
+                    self.entries.remove(&key);
+                }
+            }
+        }
+        for ticket in &slot.waiters {
+            ticket.complete_retry();
+        }
+        let wake = slot.waiters.iter().map(|ticket| ticket.tid).collect();
+        FailureCompletion {
+            wake,
+            tickets: slot.waiters,
+        }
+    }
+
+    pub fn invalidate_range(&mut self, first: PageKey, last: PageKey) -> Vec<Arc<CachedPage>> {
+        let keys: Vec<PageKey> = self
             .entries
-            .get_mut(&key)
-            .filter(|entry| entry.fill == fill)
-        {
-            entry.pins -= 1;
+            .range(first..=last)
+            .map(|(key, _)| *key)
+            .collect();
+        let mut dropped = Vec::new();
+        for key in keys {
+            let Some(entry) = self.entries.remove(&key) else {
+                continue;
+            };
+            self.invalidations = self.invalidations.saturating_add(1);
+            if let Some(seq) = entry.seq {
+                self.victims.remove(&(seq, key));
+            }
+            if entry.page.is_none() {
+                if let Some(slot) = self.loading.get_mut(&entry.generation) {
+                    slot.invalidated = true;
+                }
+                continue;
+            }
+            self.ready -= 1;
+            let page = entry.page.expect("ready entry has page");
             if entry.pins == 0 {
-                self.victims.insert((fill, key));
-            }
-        } else if let Some(pins) = self.detached.get_mut(&fill) {
-            *pins -= 1;
-            if *pins == 0 {
-                self.detached.remove(&fill);
+                dropped.push(page);
+            } else {
+                self.retired.insert(
+                    entry.generation,
+                    RetiredEntry {
+                        page,
+                        pins: entry.pins,
+                    },
+                );
             }
         }
+        dropped
     }
 
-    pub fn invalidate_all(&mut self) {
-        let entries = core::mem::take(&mut self.entries);
-        self.victims.clear();
-        for (_, entry) in entries {
-            if entry.data.is_none() || entry.pins != 0 {
-                self.detached.insert(entry.fill, entry.pins);
-            }
-        }
+    pub fn invalidate_file(
+        &mut self,
+        file: FileIdentity,
+        first_index: u64,
+        last_index: u64,
+    ) -> Vec<Arc<CachedPage>> {
+        let first = PageKey::new(file, first_index);
+        let last = PageKey::new(file, last_index);
+        self.invalidate_range(first, last)
     }
 
-    pub fn invalidate(&mut self, first: PageKey, last: PageKey) {
-        let mut cursor = first;
-        while let Some((&key, _)) = self.entries.range(cursor..=last).next() {
-            let entry = self.entries.remove(&key).expect("entry found by range");
-            self.victims.remove(&(entry.fill, key));
-            if entry.data.is_none() || entry.pins != 0 {
-                self.detached.insert(entry.fill, entry.pins);
-            }
-            // The removed key is absent, so the inclusive search progresses.
-            cursor = key;
-        }
+    pub fn invalidate_all(&mut self) -> Vec<Arc<CachedPage>> {
+        let first = PageKey::new(
+            FileIdentity {
+                domain: 0,
+                mount: 0,
+                inode: 0,
+            },
+            0,
+        );
+        let last = PageKey::new(
+            FileIdentity {
+                domain: u64::MAX,
+                mount: u64::MAX,
+                inode: u64::MAX,
+            },
+            u64::MAX,
+        );
+        self.invalidate_range(first, last)
+    }
+
+    #[cfg(feature = "page-cache-trace")]
+    pub fn set_capacity_for_test(&mut self, capacity: usize) -> Vec<Arc<CachedPage>> {
+        self.capacity = capacity;
+        self.invalidate_all()
     }
 }

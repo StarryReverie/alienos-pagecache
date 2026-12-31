@@ -16,6 +16,12 @@ pub mod domain_info;
 pub type AlienError = LinuxErrno;
 pub type AlienResult<T> = Result<T, LinuxErrno>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawFrame {
+    pub paddr: usize,
+    pub kaddr: usize,
+}
+
 pub mod constants {
     pub use pconst::*;
 
@@ -78,6 +84,8 @@ pub mod constants {
 pub trait CoreFunction: Send + Sync {
     fn sys_alloc_pages(&self, domain_id: u64, n: usize) -> *mut u8;
     fn sys_free_pages(&self, domain_id: u64, p: *mut u8, n: usize);
+    fn sys_try_alloc_frame(&self, domain_id: u64, n: usize) -> Option<RawFrame>;
+    fn sys_free_frame(&self, domain_id: u64, frame: RawFrame, n: usize);
     fn sys_write_console(&self, s: &str);
     fn sys_backtrace(&self, domain_id: u64);
     fn sys_trampoline_addr(&self) -> usize;
@@ -119,7 +127,7 @@ mod core_impl {
     use task_meta::{TaskMeta, TaskOperation};
 
     use super::{AlienError, AlienResult, OnceGet};
-    use crate::CoreFunction;
+    use crate::{CoreFunction, RawFrame};
 
     static CORE_FUNC: Once<&'static dyn CoreFunction> = Once::new();
 
@@ -148,6 +156,14 @@ mod core_impl {
 
     pub fn free_raw_pages(p: *mut u8, n: usize, domain_id: u64) {
         CORE_FUNC.get_must().sys_free_pages(domain_id, p, n);
+    }
+
+    pub fn try_alloc_raw_frame(n: usize, domain_id: u64) -> Option<RawFrame> {
+        CORE_FUNC.get_must().sys_try_alloc_frame(domain_id, n)
+    }
+
+    pub fn free_raw_frame(frame: RawFrame, n: usize, domain_id: u64) {
+        CORE_FUNC.get_must().sys_free_frame(domain_id, frame, n);
     }
 
     pub fn write_console(s: &str) {
