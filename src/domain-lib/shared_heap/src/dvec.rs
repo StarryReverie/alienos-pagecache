@@ -36,29 +36,40 @@ where
     }
 
     pub fn new_uninit(size: usize) -> Self {
-        let layout = Layout::array::<T>(size).unwrap();
-        let data =
-            unsafe { DBox::new_with_layout(MaybeUninit::uninit().assume_init(), layout, false) };
-        Self {
+        Self::try_new_uninit(size).expect("Shared heap allocation failed")
+    }
+
+    pub fn try_new_uninit(size: usize) -> Option<Self> {
+        let layout = Layout::array::<T>(size).ok()?;
+        let data = unsafe {
+            DBox::try_new_with_layout(MaybeUninit::uninit().assume_init(), layout, false)?
+        };
+        Some(Self {
             data,
             size,
             exist: false,
-        }
+        })
     }
 
     #[allow(clippy::uninit_assumed_init)]
     pub fn from_slice(slice: &[T]) -> Self {
+        Self::try_from_slice(slice).expect("Shared heap allocation failed")
+    }
+
+    #[allow(clippy::uninit_assumed_init)]
+    pub fn try_from_slice(slice: &[T]) -> Option<Self> {
         let size = slice.len();
-        let layout = Layout::array::<T>(size).unwrap();
-        let data =
-            unsafe { DBox::new_with_layout(MaybeUninit::uninit().assume_init(), layout, false) };
+        let layout = Layout::array::<T>(size).ok()?;
+        let data = unsafe {
+            DBox::try_new_with_layout(MaybeUninit::uninit().assume_init(), layout, false)?
+        };
         let mut vec = Self {
             data,
             size,
             exist: false,
         };
         vec.as_mut_slice().copy_from_slice(slice);
-        vec
+        Some(vec)
     }
     pub fn as_slice(&self) -> &[T] {
         unsafe { core::slice::from_raw_parts(&*self.data, self.size) }

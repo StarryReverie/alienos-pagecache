@@ -45,26 +45,31 @@ impl<T: RRefable> DBox<T>
 where
     T: TypeIdentifiable,
 {
-    pub(crate) unsafe fn new_with_layout(value: T, layout: Layout, init: bool) -> DBox<T> {
+    pub(crate) unsafe fn try_new_with_layout(
+        value: T,
+        layout: Layout,
+        init: bool,
+    ) -> Option<DBox<T>> {
         let type_id = T::type_id();
         let mut drop_guard = DROP.lock();
         drop_guard.entry(type_id).or_insert(drop_no_type::<T>);
         drop(drop_guard);
 
-        let allocation = match crate::share_heap_alloc(layout, type_id, drop_domain_share_data) {
-            Some(allocation) => allocation,
-            None => panic!("Shared heap allocation failed"),
-        };
+        let allocation = crate::share_heap_alloc(layout, type_id, drop_domain_share_data)?;
         let value_pointer = allocation.value_pointer as *mut T;
         *allocation.domain_id_pointer = crate::domain_id();
         if init {
             core::ptr::write(value_pointer, value);
         }
-        DBox {
+        Some(DBox {
             domain_id_pointer: allocation.domain_id_pointer,
             value_pointer,
             exist: false,
-        }
+        })
+    }
+
+    pub(crate) unsafe fn new_with_layout(value: T, layout: Layout, init: bool) -> DBox<T> {
+        Self::try_new_with_layout(value, layout, init).expect("Shared heap allocation failed")
     }
 
     pub fn new(value: T) -> DBox<T> {

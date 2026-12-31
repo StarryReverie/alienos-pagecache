@@ -20,7 +20,7 @@ use basic::{
     *,
 };
 use interface::{
-    define_unwind_for_VfsDomain, Basic, DomainType, InodeID, NetDomain, SocketID, VfsDomain,
+    define_unwind_for_VfsDomain, MapAcquireOutcome, MapRequest, MapTicket, Basic, DomainType, InodeID, NetDomain, SocketID, VfsDomain,
 };
 use log::debug;
 use shared_heap::{DBox, DVec};
@@ -192,6 +192,25 @@ impl VfsDomain for VfsDomainImpl {
         let res = file.read_at(offset, buf)?;
         Ok(res)
     }
+    fn vfs_map_acquire(
+        &self,
+        inode: InodeID,
+        offset: u64,
+        req: interface::MapRequest,
+    ) -> AlienResult<interface::MapAcquireOutcome> {
+        let file = get_file(inode).ok_or(AlienError::EBADF)?;
+        let inode = file.inode();
+        page_cache::map_acquire(&inode, offset, req)
+    }
+    fn vfs_map_release(&self, ticket: interface::MapTicket) -> AlienResult<()> {
+        page_cache::map_release(ticket)
+    }
+    fn vfs_prepare_replace(&self) -> AlienResult<()> {
+        page_cache::prepare_replace()
+    }
+    fn vfs_cancel_replace(&self) -> AlienResult<()> {
+        page_cache::cancel_replace()
+    }
     fn vfs_read(&self, inode: InodeID, buf: DVec<u8>) -> AlienResult<(DVec<u8>, usize)> {
         let file = get_file(inode).unwrap();
         let res = file.read(buf)?;
@@ -304,9 +323,13 @@ impl VfsDomain for VfsDomainImpl {
         let old_path = VfsPath::new(system_root_fs(), old_dentry).join(old_path)?;
         let new_path = VfsPath::new(system_root_fs(), new_dentry).join(new_path)?;
         let context = syscontext_for_vfs(fs_info);
-        let _mutation = (page_cache::may_be_fat_parent(&old_path)
-            || page_cache::may_be_fat_parent(&new_path))
-            .then(page_cache::namespace_mutation);
+        let _mutation = if page_cache::may_be_fat_parent(&old_path)
+            || page_cache::may_be_fat_parent(&new_path)
+        {
+            Some(page_cache::namespace_mutation()?)
+        } else {
+            None
+        };
         old_path.rename_to(context, new_path, VfsRenameFlag::from_bits_truncate(flag))?;
         Ok(())
     }
@@ -323,7 +346,11 @@ impl VfsDomain for VfsDomainImpl {
         let path = core::str::from_utf8(&path.as_slice()[..path_len]).unwrap();
         let path = VfsPath::new(system_root_fs(), dentry).join(path)?;
         let flag = UnlinkatFlags::from_bits_truncate(flag as u32);
-        let _mutation = page_cache::may_be_fat_parent(&path).then(page_cache::namespace_mutation);
+        let _mutation = if page_cache::may_be_fat_parent(&path) {
+            Some(page_cache::namespace_mutation()?)
+        } else {
+            None
+        };
         if flag.contains(UnlinkatFlags::AT_REMOVEDIR) {
             path.rmdir()?;
         } else {

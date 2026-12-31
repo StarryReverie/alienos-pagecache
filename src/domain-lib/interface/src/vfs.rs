@@ -5,7 +5,7 @@ use shared_heap::{DBox, DVec};
 use vfscore::utils::{VfsFileStat, VfsNodeType, VfsPollEvents};
 
 use super::AlienResult;
-use crate::{Basic, SocketID};
+use crate::{mmap::*, Basic, SocketID};
 pub type InodeID = u64;
 pub const VFS_ROOT_ID: InodeID = 0;
 pub const VFS_STDIN_ID: InodeID = 1;
@@ -57,6 +57,19 @@ pub trait VfsDomain: Basic + DowncastSync {
         offset: u64,
         buf: DVec<u8>,
     ) -> AlienResult<(DVec<u8>, usize)>;
+
+    fn vfs_map_acquire(
+        &self,
+        inode: InodeID,
+        offset: u64,
+        req: MapRequest,
+    ) -> AlienResult<MapAcquireOutcome>;
+
+    fn vfs_map_release(&self, ticket: MapTicket) -> AlienResult<()>;
+
+    fn vfs_prepare_replace(&self) -> AlienResult<()>;
+
+    fn vfs_cancel_replace(&self) -> AlienResult<()>;
 
     fn vfs_read(&self, inode: InodeID, buf: DVec<u8>) -> AlienResult<(DVec<u8>, usize)>;
 

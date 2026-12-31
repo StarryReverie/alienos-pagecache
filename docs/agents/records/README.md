@@ -4,6 +4,7 @@ List active stages first. Sort closed stages by start date, newest first. Link t
 
 | Start date | Stage goal | Status | Subsystem | Record |
 |---|---|---|---|---|
+| 2026-12-31 | Map VFS cache frames into read-only file mappings | Closed (partial) | VFS / Task | [Goal](2026-12-31-vfs-mmap-page-cache/goal.md) · [Design](2026-12-31-vfs-mmap-page-cache/design.md) · [Summary](2026-12-31-vfs-mmap-page-cache/summary.md) |
 | 2026-12-31 | Run Cargo builds in parallel | Closed | Build | [Goal](2026-12-31-parallel-cargo-build/goal.md) · [Design](2026-12-31-parallel-cargo-build/design.md) · [Summary](2026-12-31-parallel-cargo-build/summary.md) |
 | 2026-12-31 | Back VFS page cache with physical frames | Closed (partial) | VFS | [Goal](2026-12-31-frame-backed-page-cache/goal.md) · [Design](2026-12-31-frame-backed-page-cache/design.md) · [Summary](2026-12-31-frame-backed-page-cache/summary.md) |
 | 2026-12-31 | Build and test with Meson and pytest | Closed (hardware unverified) | Build | [Goal](2026-12-31-meson-build-and-test/goal.md) · [Summary](2026-12-31-meson-build-and-test/summary.md) |

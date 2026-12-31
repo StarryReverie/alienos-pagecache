@@ -1,7 +1,13 @@
-use alloc::{collections::BTreeMap, string::String, sync::Arc, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 use core::{
     fmt::{Debug, Formatter},
     ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use basic::{
@@ -14,6 +20,7 @@ use basic::{
     sync::Mutex,
     AlienError, AlienResult,
 };
+use interface::{MapRequest, MapTicket, REVOKE_MISSING, REVOKE_OK, REVOKE_PENDING_FENCE};
 use memory_addr::{align_up_4k, VirtAddr};
 use ptable::{VmIo, VmSpace};
 use small_index::IndexAllocator;
@@ -305,29 +312,183 @@ impl AuxVec {
 }
 
 #[derive(Debug, Clone)]
+pub enum PageSlot {
+    Pending {
+        req: MapRequest,
+        region_start: usize,
+        region_version: u64,
+        file_offset: u64,
+    },
+    Resident {
+        ticket: MapTicket,
+        region_version: u64,
+    },
+    Clearing {
+        ticket: MapTicket,
+        region_version: u64,
+    },
+    Private {
+        region_version: u64,
+    },
+}
+
+#[derive(Debug, Clone)]
 /// The Process should manage the mmap info
 pub struct MMapInfo {
-    /// The start address of the mmap, it is a constant
     map_start: usize,
-    /// The regions of the mmap
     regions: Vec<MMapRegion>,
+    slots: BTreeMap<usize, PageSlot>,
+    next_attempt: u64,
+    next_version: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct MMapRegion {
-    /// The start address of the mapping
     pub start: usize,
-    /// The length of the mapping
     pub len: usize,
     pub map_len: usize,
-    /// The protection flags of the mapping
     pub prot: ProtFlags,
-    /// The flags of the mapping
     pub flags: MMapFlags,
-    /// The file descriptor to map
     pub fd: Option<Arc<ShimFile>>,
-    /// The offset in the file to start from
     pub offset: usize,
+    pub version: u64,
+}
+
+static NEXT_SPACE_ID: AtomicU64 = AtomicU64::new(1);
+static SPACES: Lazy<Mutex<BTreeMap<u64, Weak<AddressSpace>>>> =
+    Lazy::new(|| Mutex::new(BTreeMap::new()));
+
+#[derive(Debug)]
+pub struct AddressSpace {
+    pub id: u64,
+    pub vm: Mutex<VmSpace<VmmPageAllocator>>,
+    pub mmap: Mutex<MMapInfo>,
+}
+
+impl AddressSpace {
+    fn register(id: u64, space: &Arc<AddressSpace>) {
+        SPACES.lock().insert(id, Arc::downgrade(space));
+    }
+
+    pub fn new(vm: VmSpace<VmmPageAllocator>, mmap: MMapInfo) -> Arc<Self> {
+        let id = NEXT_SPACE_ID.fetch_add(1, Ordering::SeqCst);
+        let space = Arc::new(Self {
+            id,
+            vm: Mutex::new(vm),
+            mmap: Mutex::new(mmap),
+        });
+        Self::register(id, &space);
+        space
+    }
+
+    pub fn lookup(id: u64) -> Option<Arc<AddressSpace>> {
+        SPACES.lock().get(&id).and_then(|weak| weak.upgrade())
+    }
+
+    pub fn fork_from(parent: &Arc<AddressSpace>) -> Arc<AddressSpace> {
+        let skip = parent.mmap.lock().borrowed_pages();
+        let vm = crate::elf::clone_vm_space(&parent.vm.lock(), &skip);
+        let mmap = parent.mmap.lock().clone_for_fork();
+        Self::new(vm, mmap)
+    }
+
+    pub fn reset(&self, new_vm: VmSpace<VmmPageAllocator>) -> AlienResult<()> {
+        self.teardown_mappings()?;
+        *self.mmap.lock() = MMapInfo::new();
+        *self.vm.lock() = new_vm;
+        Ok(())
+    }
+
+    pub fn teardown_mappings(&self) -> AlienResult<()> {
+        let (slots, regions) = {
+            let mut mmap = self.mmap.lock();
+            (
+                core::mem::take(&mut mmap.slots),
+                core::mem::take(&mut mmap.regions),
+            )
+        };
+        let mut tickets = Vec::new();
+        let mut unmap_pages = Vec::new();
+        for (va, slot) in slots {
+            match slot {
+                PageSlot::Resident { ticket, .. } | PageSlot::Clearing { ticket, .. } => {
+                    tickets.push(ticket);
+                    unmap_pages.push(va);
+                }
+                PageSlot::Pending { .. } | PageSlot::Private { .. } => {}
+            }
+        }
+        if !unmap_pages.is_empty() {
+            let mut vm = self.vm.lock();
+            for page in unmap_pages {
+                let _ = vm.unmap(page);
+            }
+        }
+        if !tickets.is_empty() {
+            let _ = basic::fence_all_harts();
+        }
+        for ticket in tickets {
+            let _ = crate::vfs_shim::map_release(ticket);
+        }
+        drop(regions);
+        Ok(())
+    }
+
+    pub fn revoke_ticket(&self, ticket: MapTicket) -> u8 {
+        let va = ticket.vaddr as usize;
+        let mut unmap = false;
+        {
+            let mut mmap = self.mmap.lock();
+            let Some(slot) = mmap.slots.get(&va).cloned() else {
+                return REVOKE_MISSING;
+            };
+            match slot {
+                PageSlot::Pending { req, .. }
+                    if req.space_id == ticket.space_id
+                        && req.vaddr == ticket.vaddr
+                        && req.attempt == ticket.attempt =>
+                {
+                    mmap.slots.remove(&va);
+                    return REVOKE_OK;
+                }
+                PageSlot::Resident {
+                    ticket: t,
+                    region_version,
+                } if t == ticket => {
+                    mmap.slots.insert(
+                        va,
+                        PageSlot::Clearing {
+                            ticket,
+                            region_version,
+                        },
+                    );
+                    unmap = true;
+                }
+                PageSlot::Clearing { ticket: t, .. } if t == ticket => {}
+                _ => return REVOKE_MISSING,
+            }
+        }
+        if unmap {
+            let mut vm = self.vm.lock();
+            let _ = vm.unmap(va);
+        }
+        if basic::fence_all_harts().is_err() {
+            return REVOKE_PENDING_FENCE;
+        }
+        let mut mmap = self.mmap.lock();
+        if matches!(mmap.slots.get(&va), Some(PageSlot::Clearing { ticket: t, .. }) if *t == ticket)
+        {
+            mmap.slots.remove(&va);
+        }
+        REVOKE_OK
+    }
+}
+
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        SPACES.lock().remove(&self.id);
+        let _ = self.teardown_mappings();
+    }
 }
 
 impl MMapInfo {
@@ -335,18 +496,36 @@ impl MMapInfo {
         Self {
             map_start: PROCESS_HEAP_MAX,
             regions: Vec::new(),
+            slots: BTreeMap::new(),
+            next_attempt: 1,
+            next_version: 1,
         }
+    }
+
+    pub fn clone_for_fork(&self) -> Self {
+        Self {
+            map_start: self.map_start,
+            regions: self.regions.clone(),
+            slots: BTreeMap::new(),
+            next_attempt: self.next_attempt,
+            next_version: self.next_version,
+        }
+    }
+
+    pub fn allocated_range(&self) -> Range<usize> {
+        self.map_start..self.map_start
     }
 
     pub fn alloc(&mut self, len: usize) -> Range<usize> {
         let addr = self.map_start;
-        self.map_start += len;
-        // align to Frame size
+        self.map_start = self.map_start.checked_add(len).unwrap_or(usize::MAX);
         self.map_start = (self.map_start + FRAME_SIZE - 1) & !(FRAME_SIZE - 1);
         addr..self.map_start
     }
 
-    pub fn add_region(&mut self, region: MMapRegion) {
+    pub fn add_region(&mut self, mut region: MMapRegion) {
+        region.version = self.next_version;
+        self.next_version = self.next_version.saturating_add(1);
         self.regions.push(region);
     }
 
@@ -363,14 +542,57 @@ impl MMapInfo {
     }
 
     pub fn remove_region(&mut self, addr: usize) {
-        let mut index = 0;
-        for region in self.regions.iter() {
-            if region.start <= addr && addr < region.start + region.len {
-                break;
-            }
-            index += 1;
+        if let Some(index) = self
+            .regions
+            .iter()
+            .position(|region| region.start <= addr && addr < region.start + region.len)
+        {
+            self.regions.remove(index);
         }
-        self.regions.remove(index);
+    }
+
+    pub fn overlapping_regions(&self, range: Range<usize>) -> Vec<MMapRegion> {
+        self.regions
+            .iter()
+            .filter(|region| region.start < range.end && range.start < region.start + region.len)
+            .cloned()
+            .collect()
+    }
+
+    pub fn next_attempt(&mut self) -> AlienResult<u64> {
+        let attempt = self.next_attempt;
+        self.next_attempt = attempt.checked_add(1).ok_or(AlienError::ENOMEM)?;
+        Ok(attempt)
+    }
+
+    pub fn slots(&self) -> &BTreeMap<usize, PageSlot> {
+        &self.slots
+    }
+
+    pub fn slot(&self, va: usize) -> Option<&PageSlot> {
+        self.slots.get(&va)
+    }
+
+    pub fn get_slot_mut(&mut self, va: usize) -> Option<&mut PageSlot> {
+        self.slots.get_mut(&va)
+    }
+
+    pub fn insert_slot(&mut self, va: usize, slot: PageSlot) {
+        self.slots.insert(va, slot);
+    }
+
+    pub fn remove_slot(&mut self, va: usize) -> Option<PageSlot> {
+        self.slots.remove(&va)
+    }
+
+    pub fn borrowed_pages(&self) -> BTreeSet<usize> {
+        self.slots
+            .iter()
+            .filter_map(|(va, slot)| match slot {
+                PageSlot::Resident { .. } => Some(*va),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -392,14 +614,13 @@ impl MMapRegion {
             flags,
             fd,
             offset,
+            version: 0,
         }
     }
-    // [a-b]
-    // [a-c] [c-b]
     pub fn split(&self, addr: usize) -> (Self, Self) {
         let mut region1 = self.clone();
         let mut region2 = self.clone();
-        region1.len = addr - self.start;
+        region1.len = addr.saturating_sub(self.start);
         region1.map_len = align_up_4k(region1.len);
         region2.start = addr;
         region2.len = self.start + self.len - addr;
@@ -411,6 +632,7 @@ impl MMapRegion {
     pub fn set_prot(&mut self, prot: ProtFlags) {
         self.prot = prot;
     }
+
     pub fn set_flags(&mut self, flags: MMapFlags) {
         self.flags = flags;
     }

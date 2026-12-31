@@ -12,9 +12,11 @@ use basic::{
     arch::hart_id,
     config::*,
     constants::{
+        io::ProtFlags,
         signal::{SignalHandlers, SignalNumber, SignalReceivers, SignalStack},
         task::CloneFlags,
     },
+    AlienError,
     sync::{Mutex, MutexGuard},
     task::{TaskContext, TaskContextExt, TrapFrame},
     vm::frame::FrameTracker,
@@ -33,7 +35,7 @@ use crate::{
         build_vm_space, clone_vm_space, extend_thread_vm_space, FrameTrackerWrapper,
         VmmPageAllocator,
     },
-    resource::{AuxVec, FdManager, HeapInfo, MMapInfo, ResourceLimits, TidHandle, UserStack},
+    resource::{AddressSpace, AuxVec, FdManager, HeapInfo, MMapInfo, ResourceLimits, TidHandle, UserStack},
     vfs_shim::{ShimFile, STDIN, STDOUT},
 };
 
@@ -50,13 +52,11 @@ pub struct Task {
     /// 内核栈
     pub kernel_stack: usize,
     /// 地址空间
-    pub address_space: Arc<Mutex<VmSpace<VmmPageAllocator>>>,
+    pub address_space: Arc<AddressSpace>,
     /// 文件描述符表
     pub fd_table: Arc<Mutex<FdManager>>,
     /// 堆空间
     pub heap: Arc<Mutex<HeapInfo>>,
-    /// mmap
-    pub mmap: Arc<Mutex<MMapInfo>>,
     /// 信号量对应的一组处理函数。
     /// 因为发送信号是通过 pid/tid 查找的，因此放在 inner 中一起调用时更容易导致死锁
     pub signal_handlers: Arc<Mutex<SignalHandlers>>,
@@ -157,32 +157,104 @@ impl Task {
     }
 
     pub fn token(&self) -> usize {
-        let paddr = self.address_space.lock().root_paddr();
+        let paddr = self.address_space.vm.lock().root_paddr();
         (8usize << 60) | (paddr >> 12)
     }
 
     pub fn read_bytes_from_user(&self, src: VirtAddr, dest: &mut [u8]) -> AlienResult<()> {
-        let vm_space = self.address_space.lock();
-        vm_space.read_bytes(src, dest).unwrap();
+        let mut current = src.as_usize();
+        let mut done = 0usize;
+        while done < dest.len() {
+            let region = self
+                .address_space
+                .mmap
+                .lock()
+                .get_region(current)
+                .cloned();
+            if let Some(region) = region.as_ref().filter(|r| r.fd.is_some()) {
+                let end = region.start + region.len;
+                let chunk = (end - current).min(dest.len() - done);
+                let file_offset = region.offset as u64 + (current - region.start) as u64;
+                if !region.prot.contains(ProtFlags::PROT_READ) {
+                    return Err(AlienError::EFAULT);
+                }
+                let file = region.fd.clone().unwrap();
+                let mut pos = 0usize;
+                while pos < chunk {
+                    let request = (chunk - pos).min(64 * 1024);
+                    let buf = shared_heap::DVec::<u8>::new_uninit(request);
+                    let (buf, read) = file.read_at(file_offset + pos as u64, buf)?;
+                    let read = read.min(request);
+                    dest[done + pos..done + pos + read]
+                        .copy_from_slice(&buf.as_slice()[..read]);
+                    if read < request {
+                        dest[done + pos + read..done + pos + request].fill(0);
+                    }
+                    pos += request;
+                }
+                done += chunk;
+                current += chunk;
+            } else {
+                let chunk = if let Some(region) = region {
+                    (region.start + region.len - current).min(dest.len() - done)
+                } else {
+                    dest.len() - done
+                };
+                let vm_space = self.address_space.vm.lock();
+                vm_space
+                    .read_bytes(VirtAddr::from(current), &mut dest[done..done + chunk])
+                    .map_err(|_| AlienError::EFAULT)?;
+                done += chunk;
+                current += chunk;
+            }
+        }
         Ok(())
     }
 
     pub fn read_val_from_user<T: Pod>(&self, src: VirtAddr) -> AlienResult<T> {
-        let vm_space = self.address_space.lock();
-        let val = vm_space.read_val(src).unwrap();
+        let mut val = T::new_uninit();
+        self.read_bytes_from_user(src, val.as_bytes_mut())?;
         Ok(val)
     }
 
     pub fn write_bytes_to_user(&self, dest: VirtAddr, src: &[u8]) -> AlienResult<()> {
-        let mut vm_space = self.address_space.lock();
-        vm_space.write_bytes(dest, src).unwrap();
+        let mut current = dest.as_usize();
+        let mut done = 0usize;
+        while done < src.len() {
+            let region = self
+                .address_space
+                .mmap
+                .lock()
+                .get_region(current)
+                .cloned();
+            if let Some(region) = region {
+                if region.fd.is_some() {
+                    return Err(AlienError::EFAULT);
+                }
+                let chunk = (region.start + region.len - current).min(src.len() - done);
+                let mut vm_space = self.address_space.vm.lock();
+                vm_space
+                    .write_bytes(VirtAddr::from(current), &src[done..done + chunk])
+                    .map_err(|_| AlienError::EFAULT)?;
+                drop(vm_space);
+                done += chunk;
+                current += chunk;
+            } else {
+                let chunk = src.len() - done;
+                let mut vm_space = self.address_space.vm.lock();
+                vm_space
+                    .write_bytes(VirtAddr::from(current), &src[done..done + chunk])
+                    .map_err(|_| AlienError::EFAULT)?;
+                drop(vm_space);
+                done += chunk;
+                current += chunk;
+            }
+        }
         Ok(())
     }
 
     pub fn write_val_to_user<T: Pod>(&self, dest: VirtAddr, val: &T) -> AlienResult<()> {
-        let mut vm_space = self.address_space.lock();
-        vm_space.write_val(dest, val).unwrap();
-        Ok(())
+        self.write_bytes_to_user(dest, val.as_bytes())
     }
 
     pub fn read_string_from_user(&self, src: VirtAddr) -> AlienResult<String> {
@@ -212,7 +284,7 @@ impl Task {
 
     pub fn trap_frame_phy_ptr(&self) -> PhysAddr {
         let trap_context_base = TRAP_CONTEXT_BASE - self.inner().thread_number * FRAME_SIZE;
-        let (physical, _, _) = self.address_space.lock().query(trap_context_base).unwrap();
+        let (physical, _, _) = self.address_space.vm.lock().query(trap_context_base).unwrap();
         physical
     }
 
@@ -243,7 +315,7 @@ impl Task {
             MappingFlags::READ | MappingFlags::WRITE | MappingFlags::USER,
             phy_frames,
         );
-        let mut guard = self.address_space.lock();
+        let mut guard = self.address_space.vm.lock();
         guard.map(VmAreaType::VmArea(area)).unwrap();
         heap.end = end + addition;
         heap.current
@@ -260,7 +332,7 @@ impl Task {
             return None;
         }
         let elf_info = elf_info.unwrap();
-        let address_space = elf_info.address_space;
+        let address_space = AddressSpace::new(elf_info.address_space, MMapInfo::new());
 
         let stack_info =
             elf_info.stack_top.as_usize() - USER_STACK_SIZE..elf_info.stack_top.as_usize();
@@ -268,8 +340,7 @@ impl Task {
             tid,
             kernel_stack: 0,
             pid,
-            address_space: Arc::new(Mutex::new(address_space)),
-            mmap: Arc::new(Mutex::new(MMapInfo::new())),
+            address_space,
             signal_handlers: Arc::new(Mutex::new(SignalHandlers::new())),
             signal_receivers: Arc::new(Mutex::new(SignalReceivers::new())),
             fd_table: {
@@ -324,7 +395,7 @@ impl Task {
         let k_stack_top = basic::add_one_task(task_meta).unwrap();
         task.kernel_stack = k_stack_top;
 
-        let user_sp = user_stack.init(&mut task.address_space.lock()).unwrap();
+        let user_sp = user_stack.init(&mut task.address_space.vm.lock()).unwrap();
         let trap_frame = task.trap_frame();
         *trap_frame = TrapFrame::new_user(elf_info.entry, user_sp, VirtAddr::from(k_stack_top));
         trap_frame.update_tp(VirtAddr::from(elf_info.tls)); // tp --> tls
@@ -340,8 +411,7 @@ impl Task {
             self.address_space.clone()
         } else {
             // create sub process
-            let address_space = clone_vm_space(&self.address_space.lock());
-            Arc::new(Mutex::new(address_space))
+            AddressSpace::fork_from(&self.address_space)
         };
         let inner = self.inner.lock();
 
@@ -350,7 +420,7 @@ impl Task {
             let thread_num = self.threads.lock().allocate().unwrap();
             info!("thread_num: {}", thread_num);
             // calculate the address for thread context
-            extend_thread_vm_space(&mut address_space.lock(), thread_num);
+            extend_thread_vm_space(&mut address_space.vm.lock(), thread_num);
             thread_num
         } else {
             assert_eq!(inner.thread_number, 0);
@@ -367,8 +437,6 @@ impl Task {
             inner.fs_info.clone(),
             inner.stack.clone(),
         );
-
-        let mmap = self.mmap.clone();
 
         drop(inner);
 
@@ -406,7 +474,6 @@ impl Task {
             pid,
             threads,
             address_space,
-            mmap,
             signal_handlers: Arc::new(Mutex::new(SignalHandlers::new())),
             signal_receivers: Arc::new(Mutex::new(SignalReceivers::new())),
             fd_table,
@@ -497,7 +564,7 @@ impl Task {
         assert_eq!(inner.thread_number, 0);
         let address_space = elf_info.address_space;
         // reset the address space
-        *self.address_space.lock() = address_space;
+        self.address_space.reset(address_space)?;
         // reset the heap
         *self.heap.lock() = HeapInfo::new(
             elf_info.heap_bottom.as_usize(),
@@ -512,7 +579,7 @@ impl Task {
             elf_info.stack_top.as_usize() - USER_STACK_SIZE..elf_info.stack_top.as_usize();
         info!("argv:{:?}, env:{:?}", argv, envp);
         let mut user_stack = UserStack::new(elf_info.stack_top, argv, envp, aux, name.to_string());
-        let user_sp = user_stack.init(&mut self.address_space.lock())?;
+        let user_sp = user_stack.init(&mut self.address_space.vm.lock())?;
         info!(
             "user_sp: {:#x}, kernel_sp: {:#x}",
             user_sp, self.kernel_stack

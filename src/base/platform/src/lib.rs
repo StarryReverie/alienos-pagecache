@@ -14,7 +14,7 @@ mod starfive2_riscv;
 
 pub use common_riscv::{
     basic::{CpuClass, CpuTopology, MachineInfo as PlatformInfo},
-    sbi::remote_fence_i,
+    sbi::{remote_fence_i, remote_sfence_vma},
     vector::read_vlenb,
 };
 #[cfg(qemu_riscv)]

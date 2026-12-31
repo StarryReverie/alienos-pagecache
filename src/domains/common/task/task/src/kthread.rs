@@ -16,7 +16,7 @@ use task_meta::{TaskBasicInfo, TaskMeta, TaskSchedulingInfo, TaskStatus};
 use crate::{
     elf::VmmPageAllocator,
     processor::add_task,
-    resource::{FdManager, HeapInfo, MMapInfo, ResourceLimits, TidHandle},
+    resource::{AddressSpace, FdManager, HeapInfo, MMapInfo, ResourceLimits, TidHandle},
     task::{FsContext, Task, TaskInner},
     vfs_shim::{STDIN, STDOUT},
 };
@@ -38,7 +38,7 @@ pub fn ktread_create(func: fn(), name: &str) -> AlienResult<()> {
         tid,
         kernel_stack: k_stack_top,
         pid,
-        address_space: Arc::new(Mutex::new(kspace)),
+        address_space: AddressSpace::new(kspace, MMapInfo::new()),
         fd_table: {
             let mut fd_table = FdManager::new();
             fd_table.insert(STDIN.clone());
@@ -67,7 +67,6 @@ pub fn ktread_create(func: fn(), name: &str) -> AlienResult<()> {
             },
         }),
         send_sigchld_when_exit: false,
-        mmap: Arc::new(Mutex::new(MMapInfo::new())),
         signal_handlers: Arc::new(Mutex::new(SignalHandlers::new())),
         signal_receivers: Arc::new(Mutex::new(SignalReceivers::new())),
     };

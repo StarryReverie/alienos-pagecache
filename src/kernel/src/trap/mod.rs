@@ -171,9 +171,11 @@ impl TrapHandler for Trap {
             }
             Trap::Exception(Exception::StorePageFault)
             | Trap::Exception(Exception::LoadPageFault) => {
-                task_domain!()
-                    .do_load_page_fault(stval)
-                    .expect("do_load_page_fault failed");
+                let write = matches!(self, Trap::Exception(Exception::StorePageFault));
+                if let Err(error) = task_domain!().do_load_page_fault(stval, write) {
+                    println!("PAGE_FAULT_FAIL error={:?} addr={:#x} write={} sepc={:#x}", error, stval, write, sepc);
+                    let _ = task_domain!().do_exit(139);
+                }
                 debug!(
                     "<do_user_handle> {:?}, stval:{:#x?} sepc:{:#x?}",
                     self, stval, sepc

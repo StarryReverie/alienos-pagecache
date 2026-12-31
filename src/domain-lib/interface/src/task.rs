@@ -6,7 +6,7 @@ use pod::Pod;
 use shared_heap::{DBox, DVec};
 
 use super::AlienResult;
-use crate::{vfs::InodeID, Basic};
+use crate::{mmap::*, vfs::InodeID, Basic};
 #[proxy(TaskDomainProxy, RwLock)]
 pub trait TaskDomain: Basic + DowncastSync {
     fn init(&self) -> AlienResult<()>;
@@ -77,7 +77,8 @@ pub trait TaskDomain: Basic + DowncastSync {
     fn do_getcpu(&self) -> AlienResult<usize>;
     fn do_signal_stack(&self, ss: usize, oss: usize) -> AlienResult<isize>;
     fn do_mprotect(&self, addr: usize, len: usize, prot: u32) -> AlienResult<isize>;
-    fn do_load_page_fault(&self, addr: usize) -> AlienResult<()>;
+    fn do_load_page_fault(&self, addr: usize, write: bool) -> AlienResult<()>;
+    fn task_revoke_mappings(&self, tickets: DVec<MapTicket>) -> AlienResult<DVec<RevokeAck>>;
     fn do_futex(
         &self,
         uaddr: usize,

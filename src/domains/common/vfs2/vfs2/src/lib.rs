@@ -20,7 +20,7 @@ use basic::{
     *,
 };
 use interface::{
-    define_unwind_for_VfsDomain, Basic, DomainType, InodeID, NetDomain, SocketID, VfsDomain,
+    define_unwind_for_VfsDomain, MapAcquireOutcome, MapRequest, MapTicket, Basic, DomainType, InodeID, NetDomain, SocketID, VfsDomain,
 };
 use log::debug;
 use shared_heap::{DBox, DVec};
@@ -189,6 +189,24 @@ impl VfsDomain for VfsDomainImpl {
         let res = file.read_at(offset, buf)?;
         Ok(res)
     }
+    fn vfs_map_acquire(
+        &self,
+        _inode: InodeID,
+        _offset: u64,
+        _req: MapRequest,
+    ) -> AlienResult<MapAcquireOutcome> {
+        Ok(MapAcquireOutcome::Fallback)
+    }
+    fn vfs_map_release(&self, _ticket: MapTicket) -> AlienResult<()> {
+        Ok(())
+    }
+    fn vfs_prepare_replace(&self) -> AlienResult<()> {
+        Ok(())
+    }
+    fn vfs_cancel_replace(&self) -> AlienResult<()> {
+        Ok(())
+    }
+
     fn vfs_read(&self, inode: InodeID, buf: DVec<u8>) -> AlienResult<(DVec<u8>, usize)> {
         let file = get_file(inode).unwrap();
         let res = file.read(buf)?;
