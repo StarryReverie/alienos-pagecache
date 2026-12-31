@@ -10,7 +10,7 @@ use task_meta::{TaskContext, TaskStatus};
 
 use crate::task::{
     resource::TaskMetaExt,
-    scheduler::{add_task, fetch_task},
+    scheduler::{add_task, fetch_task, finish_switch_out},
 };
 
 #[derive(Debug, Clone)]
@@ -100,23 +100,11 @@ pub fn cpu_loop() {
     loop {
         let cpu = current_cpu();
         let current_task = take_current_task();
-        let _tid = match current_task {
-            Some(task) => {
-                let tid = task.lock().tid();
-                let status = task.lock().status();
-                match status {
-                    TaskStatus::Ready => {
-                        add_task(task);
-                    }
-                    TaskStatus::Zombie => {
-                        task.lock().set_status(TaskStatus::Terminated);
-                    }
-                    _ => {}
-                }
-                Some(tid)
+        if let Some(task) = current_task {
+            if let Some(ready_task) = finish_switch_out(task) {
+                add_task(ready_task);
             }
-            None => None,
-        };
+        }
         if let Some(next_task) = fetch_task() {
             next_task.lock().set_status(TaskStatus::Running);
             let next_task_ctx_ptr = next_task.lock().get_context_raw_mut_ptr();
