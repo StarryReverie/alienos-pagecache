@@ -13,8 +13,11 @@ FAKE_CARGO = """#!/usr/bin/env python3
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
+if os.environ.get("FAKE_CARGO_SLEEP"):
+    time.sleep(float(os.environ["FAKE_CARGO_SLEEP"]))
 counter = Path(os.environ["FAKE_CARGO_COUNT"])
 counter.write_text(str(int(counter.read_text() or "0") + 1))
 if os.environ.get("FAKE_CARGO_FAIL") == "1":
@@ -54,6 +57,8 @@ def _run(
     tmp_path: Path,
     env: dict[str, str],
     exports: dict[str, Path],
+    target_dir: Path | None = None,
+    sleep: str | None = None,
 ) -> subprocess.CompletedProcess:
     command = [
         "python3",
@@ -63,7 +68,7 @@ def _run(
         "--workdir",
         str(tmp_path),
         "--target-dir",
-        str(tmp_path / "cargo-target"),
+        str(target_dir or tmp_path / "cargo-target"),
         "--trace-log",
         str(tmp_path / "trace.jsonl"),
     ]
@@ -83,6 +88,8 @@ def _run(
             "--cargo-arg=--locked",
         ]
     )
+    if sleep is not None:
+        command.extend(["--env", f"FAKE_CARGO_SLEEP={sleep}"])
     return subprocess.run(command, capture_output=True, text=True)
 
 
@@ -183,10 +190,91 @@ def test_external_input_change_resets_target_dir(tmp_path: Path):
     third = subprocess.run(command, capture_output=True, text=True)
     assert third.returncode == 0, third.stderr
     assert not marker.exists()
+    assert (tmp_path / "cargo-target.lock").is_file()
     records = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
     assert records[0]["external_input_reset"] is False
     assert records[1]["external_input_reset"] is False
     assert records[2]["external_input_reset"] is True
+
+
+def test_distinct_target_dirs_run_in_parallel(tmp_path: Path):
+    env = _setup(tmp_path, [str(tmp_path / "artifacts" / "app")])
+    command = [
+        "python3",
+        str(ADAPTER),
+        "--cargo",
+        str(tmp_path / "fake-cargo"),
+        "--workdir",
+        str(tmp_path),
+        "--trace-log",
+        str(tmp_path / "trace.jsonl"),
+        "--export",
+        f"app={tmp_path / 'out' / 'app'}",
+        "--env",
+        f"FAKE_CARGO_COUNT={env['FAKE_CARGO_COUNT']}",
+        "--env",
+        f"FAKE_CARGO_ARTIFACTS={env['FAKE_CARGO_ARTIFACTS']}",
+        "--env",
+        f"FAKE_CARGO_CONTENT={env['FAKE_CARGO_CONTENT']}",
+        "--env",
+        "FAKE_CARGO_SLEEP=0.7",
+        "--cargo-arg=build",
+        "--cargo-arg=--locked",
+    ]
+    started = time.monotonic()
+    processes = []
+    for index in range(2):
+        target = tmp_path / f"target-{index}"
+        processes.append(
+            subprocess.Popen(
+                command + ["--target-dir", str(target)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+        )
+    elapsed = None
+    for process in processes:
+        process.wait()
+        elapsed = time.monotonic() - started
+        assert process.returncode == 0, process.stderr.read()
+    assert elapsed < 1.25
+    for index in range(2):
+        assert (tmp_path / f"target-{index}.lock").is_file()
+
+
+def test_shared_target_dir_serializes(tmp_path: Path):
+    env = _setup(tmp_path, [str(tmp_path / "artifacts" / "app")])
+    command = [
+        "python3",
+        str(ADAPTER),
+        "--cargo",
+        str(tmp_path / "fake-cargo"),
+        "--workdir",
+        str(tmp_path),
+        "--target-dir",
+        str(tmp_path / "shared-target"),
+        "--trace-log",
+        str(tmp_path / "trace.jsonl"),
+        "--export",
+        f"app={tmp_path / 'out' / 'app'}",
+        "--env",
+        f"FAKE_CARGO_COUNT={env['FAKE_CARGO_COUNT']}",
+        "--env",
+        f"FAKE_CARGO_ARTIFACTS={env['FAKE_CARGO_ARTIFACTS']}",
+        "--env",
+        f"FAKE_CARGO_CONTENT={env['FAKE_CARGO_CONTENT']}",
+        "--env",
+        "FAKE_CARGO_SLEEP=0.3",
+        "--cargo-arg=build",
+        "--cargo-arg=--locked",
+    ]
+    started = time.monotonic()
+    processes = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+    for process in processes:
+        process.wait()
+        assert process.returncode == 0, process.stderr.read()
+    assert time.monotonic() - started >= 0.55
 
 
 def test_missing_artifact_is_rejected_without_replacing_output(tmp_path: Path):

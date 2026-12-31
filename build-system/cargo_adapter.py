@@ -210,8 +210,6 @@ def main() -> int:
     env = os.environ.copy()
     env.update(env_overrides)
     env["CARGO_TARGET_DIR"] = str(target_dir)
-    if "CARGO_BUILD_JOBS" not in env:
-        env["CARGO_BUILD_JOBS"] = "1"
 
     cargo_args = list(args.cargo_arg)
     if "--target-dir" not in cargo_args:
@@ -225,10 +223,12 @@ def main() -> int:
         "target_dir": str(target_dir),
     }
     try:
-        if args.lock_file is not None:
-            args.lock_file.parent.mkdir(parents=True, exist_ok=True)
-            lock_stream = args.lock_file.open("w")
-            fcntl.flock(lock_stream.fileno(), fcntl.LOCK_EX)
+        lock_file = args.lock_file
+        if lock_file is None:
+            lock_file = target_dir.with_name(target_dir.name + ".lock")
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        lock_stream = lock_file.open("w")
+        fcntl.flock(lock_stream.fileno(), fcntl.LOCK_EX)
         try:
             snapshot, input_reset = prepare_external_inputs(
                 target_dir, args.input_file

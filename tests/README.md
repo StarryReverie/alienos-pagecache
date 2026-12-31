@@ -6,6 +6,29 @@ Image targets describe build configuration (`qemu-smp-4`, `qemu-trace-smp-2`,
 reuse the corresponding kernel artifact and trace initramfs. pytest node names
 and files describe behavior.
 
+## Cargo workspace
+
+The kernel/domain ecosystem uses the workspace at `src/Cargo.toml` and the
+single lockfile `src/Cargo.lock`; `scripts/check-cargo-locks.sh` verifies the
+main workspace plus the six excluded host GUI application workspaces (7
+workspaces total). Meson groups ordinary domain packages into one Cargo
+invocation per platform/configuration, while trace, crash, and K3 SD-write
+feature variants use separate target directories.
+
+Pre-unification workspace manifests and lockfiles are preserved in place with
+a `.bak` suffix for restoration (the removed nested workspaces plus the modified
+root manifest/lock; unchanged package manifests are not duplicated). For
+example, restore the root workspace files with:
+
+```sh
+cp src/Cargo.toml.bak src/Cargo.toml
+cp src/Cargo.lock.bak src/Cargo.lock
+```
+
+Restore a nested domain workspace manifest and lockfile by copying the matching
+`Cargo.toml.bak`/`Cargo.lock.bak` back over the original paths before restoring
+the matching build graph from version control.
+
 ## Commands
 
 ```sh
