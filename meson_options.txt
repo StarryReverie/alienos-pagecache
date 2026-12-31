@@ -1,0 +1,43 @@
+option(
+  'domain_log_level',
+  type: 'combo',
+  choices: ['ERROR', 'WARN', 'INFO', 'DEBUG', 'TRACE'],
+  value: 'WARN',
+  description: 'Compile-time domain log level for Meson-built images',
+)
+option(
+  'extra_qemu_harts',
+  type: 'array',
+  value: [],
+  description: 'Additional positive hart counts for ordinary QEMU images',
+)
+option(
+  'extra_k3_harts',
+  type: 'array',
+  value: [],
+  description: 'Additional positive hart counts for K3 diagnostic and shell images',
+)
+option(
+  'k3_kernel_base',
+  type: 'string',
+  value: '0x102200000',
+  description: 'K3 kernel load, entry, and FIT address',
+)
+option(
+  'k3_pcie_probe',
+  type: 'boolean',
+  value: false,
+  description: 'Enable the K3 diagnostic PCIe/PHY probe feature',
+)
+option(
+  'k3_pcie_init',
+  type: 'boolean',
+  value: false,
+  description: 'Enable the K3 diagnostic PCIe initialization feature',
+)
+option(
+  'k3_nvme_image',
+  type: 'boolean',
+  value: false,
+  description: 'Build the optional K3 shell NVMe FAT image',
+)

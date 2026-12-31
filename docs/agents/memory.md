@@ -4,38 +4,38 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-None. The [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is [closed](records/2026-12-30-vfs-read-page-cache/summary.md) on branch `vfs-read-page-cache`; merging into `main` is intentionally pending. All stage acceptance criteria were exercised through RISC-V QEMU integration scenarios.
+None. The [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) on branch `meson-build-and-test` with K3 hardware execution unverified; branch merge is pending and has not been performed. The previous [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main` at `942147b`.
 
-Key commits on the stage branch:
+Stage commits:
 
-- `54000db` records the initial stage goal and design.
-- `db76ba2` aligns FAT write and truncate lock ordering.
-- `16b73fb` adds bounded page-cache bookkeeping.
-- `59b9966` connects ordinary FAT `read_at` calls to the VFS cache and includes the FAT identity and QEMU test programs.
-- `2466160` records the design and RISC-V integration test rule.
-- `d3fb9a9` bounds the syscall read transport and adds deterministic trace-gated test hooks and edge scenarios.
-- Final `docs(vfs)` closeout commit updates the design, summary, goal, index, and this memory.
+- `c6a1ee5` records the Meson/pytest goal, detailed design, and test-organization revision.
+- `0096e0f` adds pinned Meson/Ninja/pytest tools and the Cargo adapter/domain resolver.
+- `1f7852a` adds the QEMU Meson image graph, packaging helpers, and image manifest.
+- `cd38c3d` migrates QEMU integration tests to behavior-categorized pytest cases and splits guest test modes.
+- `aa17065` adds K3 Meson targets and per-configuration embedded initramfs handling.
+- `4372f5b` migrates K3 board tests to pytest and adds board lock/retry/cleanup/SD-write gating.
+- Final `docs(build)` closeout commit adds the summary, test mapping documentation, index, and this memory.
 
 ## Verified behavior
 
-- `scripts/qemu/test.py --build page-cache-suite` passed 9 scenarios: main page cache, concurrent cold fill, concurrent pressure, I/O failure, allocation failure, waiter failure, mutation race, namespace/inode reuse, and uncertain-identity fallback.
-- `scripts/qemu/test.py --build all` passed 17 scenarios covering SMP 1/2/4/8, disk-load, FAT write/identity, page-cache scenarios then present, block crash, and block swap. `hello` and the later pressure scenario were validated by `compat` and `page-cache-suite`; production code was unchanged after that run.
-- `scripts/qemu/test.py --no-build compat` passed `hello` and `llama2` using the optional local TinyStories model/tokenizer files.
-- `scripts/qemu/test.py --build fat-identity` passed.
-- `scripts/check-cargo-locks.sh` verified 45 Cargo workspaces.
-
-The cache has a 256-page budget, a BTreeMap page index, and a FIFO victim index. Page fills reserve capacity and carry a fill identifier; invalidated fills cannot publish, and pinned detached pages stay charged until release. `sys_read` uses a bounded 64 KiB chunk buffer reused across a large read on the same open-file offset. Writes/truncate invalidate affected ranges; FAT rename/unlink disables cache admission for the rest of the VFS instance. Test-only hooks and trace events compile only under the existing `page-cache-trace` feature and are inert unless a test path arms them.
+- `tests/build`: 22 tests passed, covering domain resolution, Cargo adapter freshness/atomic export/input reset, packaging determinism/entries, Meson graph configuration, and K3 board fixture logic.
+- QEMU full pytest suite: 26 tests passed with `/tmp/meson-stage2` build directory, including SMP 1/2/4/8, boot, storage, domains, block crash/swap, 13 page-cache behavior cases, hello, and llama2.
+- `pytest --collect-only tests/`: 47 tests collected across `tests/qemu` and `tests/k3` without requiring build directory or hardware.
+- QEMU Meson build verified for all image variants; unchanged build performs no compilation/image packaging (2.52s, zero rebuilt artifacts, no packaging); deleting a final image repackages only that image (2.59s); byte-identical exports preserve timestamps; kernel linker content change resets the kernel target directory and rebuilds it.
+- K3 Meson builds succeeded for `k3-diag-smp-1`, `k3-shell-smp-1`, and `k3-shell-write-smp-1`; FIT entry is `0x102200000`; shell and shell-write initramfs hashes differ and each kernel embeds its own archive path.
+- `scripts/check-cargo-locks.sh` verified 45 Cargo workspaces; Cargo adapter uses `cargo build --locked`.
+- FAT and initramfs packaging helpers produce deterministic bytes for identical inputs (verified hashes).
 
 ## Known limitations and follow-up work
 
-- Cache waiters still use `basic::yield_now()` polling; a scheduler-backed sleeping wait queue remains follow-up work because the kernel wait primitive lacks atomic condition registration.
-- Full FAT `FsDomain` replacement fencing is unsupported by the current TCB; VFS and block-domain replacement scenarios pass.
-- The llama2 compatibility scenario requires optional external model files not committed to the repository.
-- Full open-unlinked and atomic replacement semantics remain deferred per the stage goal change.
-- VFS domain host unit tests are not runnable because the dependency chain includes RISC-V inline assembly; they were left out in favor of RISC-V integration scenarios.
+- No K3 board/ostool hardware was available; all K3 board scenarios are collected and fixture/harness-tested, but real board execution, full K3 hart matrix builds, PCIe option builds, and NVMe hardware validation remain unverified.
+- Optional llama2 model files are untracked external assets; the test skips when absent and passed locally when present.
+- Full clean-build byte reproducibility across two complete independent build directories was not measured; packaging helper determinism and selected incremental measurements were verified.
+- Old QEMU and K3 shell/Python entry points are retired; `src/Makefile` and the obsolete helper Makefiles under `src/user/{apps,capps,musl}/` were removed, and the model README now documents the Meson model disk (`qemu-models-smp-2`). `tests/support/pty.py` and `tests/support/ostool.py` remain as focused transport helpers. Proactive stale cleanup is recorded in the [stale cleanup rule](rules/stale-cleanup.md).
+- The VFS page-cache stage's deferred items remain: sleeping waiter queue, full FAT FsDomain replacement fencing (unsupported by TCB), full open-unlinked/atomic replace semantics, and external llama2 model assets.
 
 ## Next stage and long-term direction
 
-The next planned stage connects read-only file-backed `mmap(MAP_PRIVATE, PROT_READ)` faults to these VFS cache pages, with mapping lifetime and revocation rules. Existing file-backed faults already read through `KernelFile::read_at`, but mapping-level cache references and invalidation remain to be designed.
+The next planned stage connects read-only file-backed `mmap(MAP_PRIVATE, PROT_READ)` faults to the VFS cache pages, with mapping lifetime and revocation rules.
 
 The long-term framework collects read and file-fault events in the kernel, publishes access patterns to a customizable user-space policy runtime, routes by file path, and accepts prefetch and eviction recommendations. The first application is reducing embedded small-LLM weight-loading latency. eBPF is a later event-collection option. Swap and LLM KV-cache management are outside this disk file-cache project.

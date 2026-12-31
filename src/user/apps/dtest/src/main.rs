@@ -1,6 +1,9 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::{string::String, vec::Vec};
 use domain_helper::DomainHelperBuilder;
 use Mstd::{
     domain::{update_domain, DomainTypeRaw},
@@ -8,12 +11,7 @@ use Mstd::{
     println,
 };
 
-/// Replace the live `shadow_blk` domain with `sshadow_blk` and verify that
-/// the mounted FAT is still readable through the replacement.
-#[no_mangle]
-fn main() -> isize {
-    println!("SWAP_BEGIN");
-
+fn reject_fs_replace() -> isize {
     // The TCB cannot replace an FsDomain. This must come back as an error;
     // before the hardening it panicked and took the whole system down.
     if update_domain("ramfs-1", "sshadow_blk", DomainTypeRaw::FsDomain) == 0 {
@@ -21,7 +19,10 @@ fn main() -> isize {
         return -1;
     }
     println!("SWAP_REJECT_OK");
+    0
+}
 
+fn replace_block_domain() -> isize {
     let builder = DomainHelperBuilder::new()
         .ty(DomainTypeRaw::ShadowBlockDomain)
         .domain_file_path("/tests/gsshadow_blk\0")
@@ -55,4 +56,16 @@ fn main() -> isize {
     }
     println!("SWAP_OK");
     0
+}
+
+#[no_mangle]
+fn main(_argc: usize, argv: Vec<String>) -> isize {
+    match argv.get(1).map(|value| value.as_str()) {
+        Some("reject-fs") => reject_fs_replace(),
+        Some("replace-block") => replace_block_domain(),
+        _ => {
+            println!("SWAP_FAIL usage: dtest <reject-fs|replace-block>");
+            -1
+        }
+    }
 }

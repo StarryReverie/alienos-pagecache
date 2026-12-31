@@ -73,8 +73,11 @@
               pkgs.gzip
               pkgs.jq
               pkgs.libsecret
+              pkgs.meson
               pkgs.mtools
+              pkgs.ninja
               pkgs.python3
+              pkgs.python3Packages.pytest
               pkgs.qemu
               pkgs.ubootTools
               pkgs.util-linux

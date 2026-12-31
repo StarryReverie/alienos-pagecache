@@ -45,6 +45,8 @@ Normal production builds compile these hooks out. All page-cache scenarios share
 
 Follow the [RISC-V integration testing rule](../../rules/riscv-integration-testing.md). Runtime acceptance uses only guest file syscalls through the real VFS and FAT domains.
 
+2026-12-31 correction: the legacy `scripts/qemu` commands recorded in this historical design were retired by the Meson and pytest migration. Current QEMU, K3, and build-behavior test commands and node mappings are recorded in [tests/README.md](../../../../tests/README.md).
+
 - `scripts/qemu/test.py --build fat-identity` checks stat identity through independent guest opens and distinct files.
 - `scripts/qemu/test.py --build page-cache-suite` runs the main cache scenario plus concurrent fill, concurrent pressure, I/O failure, allocation failure, waiter failure, mutation race, namespace/inode-reuse, and uncertain-identity scenarios. The main scenario checks two cold fills, two warm hits through an independent open, a tail refill after write and truncate, and a single read larger than cache capacity.
 - `scripts/qemu/test.py --build all` runs the existing SMP, disk-load, FAT write/identity, hello C runtime, page-cache suite, block crash, and block-swap regressions.

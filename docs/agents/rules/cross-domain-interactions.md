@@ -14,4 +14,4 @@ Use the transfer mechanism defined by the interface. For interfaces that use sha
 
 1. Locate the operation in the [domain interfaces](../../../src/domain-lib/interface/) and inspect both sides of the call.
 2. Trace each buffer from allocation through transfer to release. Check who retains access after success, after a failed call, and after a domain unloads.
-3. From the repository root, use `make -C src build` to build the kernel. For domain changes, use `make -C src run` to build the domains and start RISC-V QEMU, then exercise the affected path from user space.
+3. From the repository root, use `meson setup build` and `meson compile -C build qemu-smp-2` to build the kernel and images. For domain changes, build/test the affected image with Meson and run the relevant `pytest tests/qemu/ --build-dir build` case, then exercise the affected path from user space. See [tests/README.md](../../../tests/README.md) for the target matrix.
