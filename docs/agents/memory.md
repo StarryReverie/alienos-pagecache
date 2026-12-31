@@ -4,7 +4,9 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-The [pressure-aware file page cache](records/2026-12-31-pressure-aware-page-cache/goal.md) stage is in design review on `pressure-aware-page-cache`; see its [design](records/2026-12-31-pressure-aware-page-cache/design.md) for the ownership, allocator, reclaim-worker and verification plan. Physical allocator accounting and pressure wakeups will be tested under `tests/qemu/memory/`, file-cache quota/reclaim behavior under `tests/qemu/page_cache/`, and replacement-during-reclaim behavior under `tests/qemu/domains/`.
+The [pressure-aware file page cache](records/2026-12-31-pressure-aware-page-cache/goal.md) stage is in implementation on `pressure-aware-page-cache`; see its [design](records/2026-12-31-pressure-aware-page-cache/design.md) for the ownership, allocator, reclaim-worker and verification plan. Physical allocator accounting and pressure wakeups are tested under `tests/qemu/memory/`, file-cache quota/reclaim behavior under `tests/qemu/page_cache/`, and replacement-during-reclaim behavior under `tests/qemu/domains/`.
+
+Current verified progress: physical frame accounting, watermark initialization/validation, pressure latch/sequence recording, cache-specific reservation outcomes and the deterministic watermark/statistics hooks are implemented and verified by `tests/qemu/memory/test_frame_accounting.py` plus `test_basic_read`, `test_cache_reuse` and `test_mmap_basic`; next is separating the VFS active quota from mapped frame charges.
 
 The [VFS mmap page cache](records/2026-12-31-vfs-mmap-page-cache/goal.md) stage is closed (partial) on `vfs-mmap-page-cache`; see the [closeout summary](records/2026-12-31-vfs-mmap-page-cache/summary.md) for acceptance evidence and follow-up. Read-only private file mappings share VFS cache frames through borrowed PTEs and mapping tickets, support mutation/namespace revocation with SMP fences, reclaim mapped pages under the 256-frame budget, and reject active-work VFS replacement. Remaining partial items are trace-level protocol observations, explicit race/baseline subchecks, and in-flight replacement guest timing; the branch has been merged into `main`.
 

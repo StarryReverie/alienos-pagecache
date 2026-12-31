@@ -20,6 +20,8 @@ enum TestHookMode {
     SmallCache,
     FailFrameAlloc,
     WakeBeforeWait,
+    MemoryStats,
+    Watermark,
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -61,9 +63,10 @@ pub(super) struct FillPlan {
 const HOOK_PREFIX: &str = "cache-hook-";
 
 #[cfg(feature = "page-cache-trace")]
-fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64)> {
+fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64, usize)> {
     let name = path.rsplit('/').next()?;
     let rest = name.strip_prefix(HOOK_PREFIX)?;
+    let rest = rest.strip_suffix(".bin").unwrap_or(rest);
     let mut parts = rest.split('-');
     let mode = match parts.next()? {
         "identity" => TestHookMode::UnstableIdentity,
@@ -77,10 +80,13 @@ fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64)> {
         "cap1" => TestHookMode::SmallCache,
         "frame" => TestHookMode::FailFrameAlloc,
         "beforewait" => TestHookMode::WakeBeforeWait,
+        "memstats" => TestHookMode::MemoryStats,
+        "watermark" => TestHookMode::Watermark,
         _ => return None,
     };
     let page = parts.next()?.strip_prefix('p')?.parse().ok()?;
-    Some((mode, page))
+    let extra = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    Some((mode, page, extra))
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -99,6 +105,8 @@ pub(super) enum HookArm {
     None,
     Stats,
     SmallCache,
+    MemoryStats,
+    Watermark { low: usize, high: usize },
 }
 
 pub(super) struct Hooks {
@@ -127,12 +135,19 @@ impl Hooks {
 
     #[cfg(feature = "page-cache-trace")]
     pub(super) fn arm(&mut self, file: FileIdentity, path: &str) -> HookArm {
-        let Some((mode, page)) = parse_test_hook_path(path) else {
+        let Some((mode, page, extra)) = parse_test_hook_path(path) else {
             return HookArm::None;
         };
         match mode {
             TestHookMode::Stats => return HookArm::Stats,
             TestHookMode::SmallCache => return HookArm::SmallCache,
+            TestHookMode::MemoryStats => return HookArm::MemoryStats,
+            TestHookMode::Watermark => {
+                return HookArm::Watermark {
+                    low: page as usize,
+                    high: extra,
+                }
+            }
             _ => {}
         }
         self.hooks.insert(
@@ -469,6 +484,32 @@ pub(super) fn print_stats(stats: super::bookkeeping::CacheStats) {
         stats.misses,
         stats.evictions,
         stats.invalidations
+    );
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn print_memory_stats(stats: basic::FrameAllocatorStats) {
+    basic::println!(
+        "VFS_PAGE_CACHE_MEMORY managed={} free={} low={} high={} pressure_events={} latched={} last_request={} last_free_before={} last_free_after={}",
+        stats.managed,
+        stats.free,
+        stats.low,
+        stats.high,
+        stats.pressure_sequence,
+        stats.pressure_latched as u8,
+        stats.last_request,
+        stats.last_free_before,
+        stats.last_free_after
+    );
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn print_watermark_result(ok: bool, low: usize, high: usize) {
+    basic::println!(
+        "VFS_PAGE_CACHE_WATERMARK ok={} low={} high={}",
+        ok as u8,
+        low,
+        high
     );
 }
 

@@ -4,7 +4,7 @@ use core::{any::Any, sync::atomic::AtomicBool};
 use config::FRAME_BITS;
 use corelib::{
     domain_info::{DomainDataInfo, DomainFileInfo},
-    CoreFunction,
+    CacheFrameAllocOutcome, CoreFunction, FrameAllocatorStats,
 };
 use domain_manager::resource::DOMAIN_RESOURCE;
 use interface::*;
@@ -58,12 +58,51 @@ impl CoreFunction for DomainSyscall {
         Some(corelib::RawFrame { paddr, kaddr })
     }
 
+    fn sys_try_alloc_cache_frame(
+        &self,
+        domain_id: u64,
+        n: usize,
+    ) -> CacheFrameAllocOutcome {
+        let n = n.next_power_of_two();
+        match mem::try_alloc_cache_frames(n) {
+            mem::FrameAllocOutcome::Frame(page) => {
+                let paddr = page as usize;
+                let kaddr = mem::phys_to_kern_virt(paddr);
+                DOMAIN_RESOURCE
+                    .lock()
+                    .insert_page_map(domain_id, (paddr >> FRAME_BITS, n));
+                CacheFrameAllocOutcome::Frame(corelib::RawFrame { paddr, kaddr })
+            }
+            mem::FrameAllocOutcome::ReserveDenied => CacheFrameAllocOutcome::ReserveDenied,
+            mem::FrameAllocOutcome::Exhausted => CacheFrameAllocOutcome::Exhausted,
+        }
+    }
+
     fn sys_free_frame(&self, domain_id: u64, frame: corelib::RawFrame, n: usize) {
         let n = n.next_power_of_two();
         DOMAIN_RESOURCE
             .lock()
             .free_page_map(domain_id, frame.paddr >> FRAME_BITS);
         mem::free_frames(frame.paddr as *mut u8, n);
+    }
+
+    fn sys_frame_allocator_stats(&self) -> FrameAllocatorStats {
+        let stats = mem::frame_allocator_stats();
+        FrameAllocatorStats {
+            managed: stats.managed,
+            free: stats.free,
+            low: stats.low,
+            high: stats.high,
+            pressure_sequence: stats.pressure_sequence,
+            pressure_latched: stats.pressure_latched,
+            last_request: stats.last_request,
+            last_free_before: stats.last_free_before,
+            last_free_after: stats.last_free_after,
+        }
+    }
+
+    fn sys_set_frame_watermarks(&self, low: usize, high: usize) -> bool {
+        mem::set_frame_watermarks_for_test(low, high)
     }
 
     fn sys_write_console(&self, s: &str) {

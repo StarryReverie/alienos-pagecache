@@ -18,8 +18,9 @@ mod vmm;
 
 pub use data::INITRD_DATA;
 pub use frame::{
-    alloc_frame_trackers, alloc_frames, free_frames, phys_to_kern_virt, try_alloc_frames,
-    FrameTracker,
+    alloc_frame_trackers, alloc_frames, frame_allocator_stats, free_frames, phys_to_kern_virt,
+    set_frame_watermarks_for_test, try_alloc_cache_frames, try_alloc_frames, FrameAllocOutcome,
+    FrameAllocatorStats, FrameTracker,
 };
 use ksync::Mutex;
 pub use memory_addr::{PhysAddr, VirtAddr};

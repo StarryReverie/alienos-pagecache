@@ -13,10 +13,132 @@ use pager::{PageAllocator, PageAllocatorExt};
 use platform::println;
 use ptable::PhysPage;
 
-#[cfg(feature = "pager_bitmap")]
-pub static FRAME_ALLOCATOR: Mutex<pager::Bitmap<0>> = Mutex::new(pager::Bitmap::new());
-#[cfg(feature = "pager_buddy")]
-pub static FRAME_ALLOCATOR: Mutex<pager::Zone<12>> = Mutex::new(pager::Zone::new());
+#[cfg(not(feature = "pager_bitmap"))]
+compile_error!("pager_bitmap is currently the supported frame allocator backend");
+
+pub struct FrameAllocatorState {
+    inner: pager::Bitmap<0>,
+    managed: usize,
+    free: usize,
+    low: usize,
+    high: usize,
+    pressure_sequence: u64,
+    pressure_latched: bool,
+    last_request: usize,
+    last_free_before: usize,
+    last_free_after: usize,
+}
+
+impl FrameAllocatorState {
+    const fn new() -> Self {
+        Self {
+            inner: pager::Bitmap::new(),
+            managed: 0,
+            free: 0,
+            low: 0,
+            high: 0,
+            pressure_sequence: 0,
+            pressure_latched: false,
+            last_request: 0,
+            last_free_before: 0,
+            last_free_after: 0,
+        }
+    }
+}
+
+pub static FRAME_ALLOCATOR: Mutex<FrameAllocatorState> = Mutex::new(FrameAllocatorState::new());
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameAllocatorStats {
+    pub managed: usize,
+    pub free: usize,
+    pub low: usize,
+    pub high: usize,
+    pub pressure_sequence: u64,
+    pub pressure_latched: bool,
+    pub last_request: usize,
+    pub last_free_before: usize,
+    pub last_free_after: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameAllocOutcome {
+    Frame(*mut u8),
+    ReserveDenied,
+    Exhausted,
+}
+
+fn rounded_frames(num: usize) -> usize {
+    assert!(num > 0, "frame allocation must request at least one frame");
+    num.next_power_of_two()
+}
+
+fn compute_watermarks(managed: usize) -> (usize, usize) {
+    let low = core::cmp::max(64, (managed + 63) / 64);
+    let high = core::cmp::max(low + 32, (managed + 31) / 32);
+    assert!(
+        low > 0 && low < high && high < managed,
+        "invalid frame allocator watermarks for {} managed frames",
+        managed
+    );
+    (low, high)
+}
+
+impl FrameAllocatorState {
+    fn record_pressure(&mut self, request: usize, free_before: usize, free_after: usize) {
+        if self.pressure_latched {
+            return;
+        }
+        self.pressure_latched = true;
+        self.pressure_sequence = self.pressure_sequence.wrapping_add(1);
+        self.last_request = request;
+        self.last_free_before = free_before;
+        self.last_free_after = free_after;
+    }
+
+    fn note_free_locked(&mut self) {
+        if self.free >= self.high {
+            self.pressure_latched = false;
+        }
+    }
+
+    fn allocate_locked(&mut self, pages: usize) -> Option<usize> {
+        let free_before = self.free;
+        let start = self.inner.alloc_pages(pages, FRAME_SIZE).ok()?;
+        self.free = self.free.saturating_sub(pages);
+        if self.free <= self.low {
+            self.record_pressure(pages, free_before, self.free);
+        }
+        Some(start)
+    }
+
+    fn allocate_reserved_locked(&mut self, pages: usize) -> FrameAllocOutcome {
+        if self.free.saturating_sub(pages) < self.low {
+            let free = self.free;
+            self.record_pressure(pages, free, free);
+            return FrameAllocOutcome::ReserveDenied;
+        }
+        match self.inner.alloc_pages(pages, FRAME_SIZE) {
+            Ok(start) => {
+                let free_before = self.free;
+                self.free = self.free.saturating_sub(pages);
+                if self.free <= self.low {
+                    self.record_pressure(pages, free_before, self.free);
+                }
+                FrameAllocOutcome::Frame((start << FRAME_BITS) as *mut u8)
+            }
+            Err(_) => FrameAllocOutcome::Exhausted,
+        }
+    }
+
+    fn free_locked(&mut self, start: usize, pages: usize) {
+        self.inner
+            .free_pages(start, pages)
+            .unwrap_or_else(|_| panic!("free frame start:{:#x},num:{} failed", start, pages));
+        self.free = self.free.saturating_add(pages);
+        self.note_free_locked();
+    }
+}
 
 pub fn init_frame_allocator(start: usize, end: usize) {
     let page_start = start / FRAME_SIZE;
@@ -26,21 +148,48 @@ pub fn init_frame_allocator(start: usize, end: usize) {
         "Page start:{:#x},end:{:#x},count:{:#x}",
         page_start, page_end, page_count
     );
-    FRAME_ALLOCATOR
-        .lock()
+    let mut state = FRAME_ALLOCATOR.lock();
+    state
+        .inner
         .init(start..end)
         .expect("init frame allocator failed");
+    let (managed, free) = state.inner.page_info();
+    let (low, high) = compute_watermarks(managed);
+    state.managed = managed;
+    state.free = free;
+    state.low = low;
+    state.high = high;
+    state.pressure_sequence = 0;
+    state.pressure_latched = false;
+    state.last_request = 0;
+    state.last_free_before = free;
+    state.last_free_after = free;
+    println!(
+        "KERNEL_FRAME_WATERMARKS managed={} free={} low={} high={}",
+        managed, free, low, high
+    );
 }
 
-#[no_mangle]
 pub fn try_alloc_frames(num: usize) -> Option<*mut u8> {
-    assert_eq!(num.next_power_of_two(), num);
-    let start_page = FRAME_ALLOCATOR.lock().alloc_pages(num, FRAME_SIZE).ok()?;
-    let start_addr = start_page << FRAME_BITS;
-    Some(start_addr as *mut u8)
+    let pages = rounded_frames(num);
+    let mut state = FRAME_ALLOCATOR.lock();
+    match state.allocate_locked(pages) {
+        Some(start) => Some((start << FRAME_BITS) as *mut u8),
+        None => {
+            if pages == 1 {
+                let free = state.free;
+                state.record_pressure(1, free, free);
+            }
+            None
+        }
+    }
 }
 
-#[no_mangle]
+pub fn try_alloc_cache_frames(num: usize) -> FrameAllocOutcome {
+    let pages = rounded_frames(num);
+    FRAME_ALLOCATOR.lock().allocate_reserved_locked(pages)
+}
+
 pub fn alloc_frames(num: usize) -> *mut u8 {
     try_alloc_frames(num).unwrap_or_else(|| panic!("alloc {} frame failed", num))
 }
@@ -52,14 +201,36 @@ pub fn phys_to_kern_virt(phys_addr: usize) -> usize {
     phys_addr
 }
 
-#[no_mangle]
 pub fn free_frames(addr: *mut u8, num: usize) {
-    assert_eq!(num.next_power_of_two(), num);
+    let pages = rounded_frames(num);
     let start = addr as usize >> FRAME_BITS;
-    FRAME_ALLOCATOR
-        .lock()
-        .free_pages(start, num)
-        .unwrap_or_else(|_| panic!("free frame start:{:#x},num:{} failed", start, num))
+    FRAME_ALLOCATOR.lock().free_locked(start, pages);
+}
+
+pub fn frame_allocator_stats() -> FrameAllocatorStats {
+    let state = FRAME_ALLOCATOR.lock();
+    FrameAllocatorStats {
+        managed: state.managed,
+        free: state.free,
+        low: state.low,
+        high: state.high,
+        pressure_sequence: state.pressure_sequence,
+        pressure_latched: state.pressure_latched,
+        last_request: state.last_request,
+        last_free_before: state.last_free_before,
+        last_free_after: state.last_free_after,
+    }
+}
+
+pub fn set_frame_watermarks_for_test(low: usize, high: usize) -> bool {
+    let mut state = FRAME_ALLOCATOR.lock();
+    if low == 0 || low >= high || high >= state.managed {
+        return false;
+    }
+    state.low = low;
+    state.high = high;
+    state.note_free_locked();
+    true
 }
 
 #[derive(Debug)]
@@ -127,15 +298,7 @@ impl Drop for FrameTracker {
     fn drop(&mut self) {
         if self.dealloc {
             trace!("drop frame tracker: {:#x?}", self);
-            FRAME_ALLOCATOR
-                .lock()
-                .free_pages(self.start_page, self.page_count)
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "free frame start:{:#x},num:{} failed",
-                        self.start_page, self.page_count
-                    )
-                });
+            free_frames(self.start() as *mut u8, self.page_count);
         }
     }
 }
@@ -158,12 +321,11 @@ impl DerefMut for FrameTracker {
 }
 
 pub fn alloc_frame_trackers(count: usize) -> FrameTracker {
-    let frame = FRAME_ALLOCATOR
-        .lock()
-        .alloc_pages(count, FRAME_SIZE)
-        .unwrap_or_else(|_| panic!("alloc {} frame failed", count));
-    trace!("alloc frame [{}] start page: {:#x}", count, frame);
-    FrameTracker::new(frame, count, true)
+    let frame = try_alloc_frames(count)
+        .unwrap_or_else(|| panic!("alloc {} frame failed", count));
+    let start_page = frame as usize >> FRAME_BITS;
+    trace!("alloc frame [{}] start page: {:#x}", count, start_page);
+    FrameTracker::new(start_page, count, true)
 }
 
 pub struct VmmPageAllocator;

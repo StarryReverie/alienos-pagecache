@@ -7,6 +7,13 @@ use shared_heap::domain_id;
 #[derive(Debug)]
 pub struct FrameTracker(BasicFrame);
 
+#[derive(Debug)]
+pub enum FrameAllocation {
+    Frame(FrameTracker),
+    ReserveDenied,
+    Exhausted,
+}
+
 impl Deref for FrameTracker {
     type Target = BasicFrame;
 
@@ -31,6 +38,21 @@ impl FrameTracker {
             page_count,
             dealloc: true,
         }))
+    }
+
+    pub fn try_new_cache(page_count: usize) -> FrameAllocation {
+        match corelib::try_alloc_cache_raw_frame(page_count, domain_id()) {
+            corelib::CacheFrameAllocOutcome::Frame(frame) => {
+                FrameAllocation::Frame(Self(BasicFrame {
+                    paddr: frame.paddr,
+                    kaddr: frame.kaddr,
+                    page_count,
+                    dealloc: true,
+                }))
+            }
+            corelib::CacheFrameAllocOutcome::ReserveDenied => FrameAllocation::ReserveDenied,
+            corelib::CacheFrameAllocOutcome::Exhausted => FrameAllocation::Exhausted,
+        }
     }
 
     /// Allocate `page_count` pages and return a `FrameTracker` pointing to the start of the allocated memory.

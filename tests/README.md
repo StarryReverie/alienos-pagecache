@@ -68,6 +68,7 @@ Markers:
 - `image(target)`: named Meson image target required by the test.
 - `default_suite`: legacy default coverage group.
 - `page_cache_suite`: page-cache test directory coverage.
+- `memory_suite`: physical memory pressure and frame accounting coverage.
 - `compat`: C runtime and model compatibility group.
 - `requires_models`: skips when optional model assets are absent.
 - `requires_sd_write`: skips unless `--allow-sd-write` is given.
@@ -78,6 +79,7 @@ Markers:
 tests/qemu/
   boot/test_shell_boot.py
   smp/test_hart_startup.py
+  memory/{test_frame_accounting}.py
   page_cache/{test_basic_read,test_offset_semantics,test_cache_reuse,
               test_mutation,test_large_read,test_concurrent_fill,
               test_pressure,test_fail_io,test_fail_alloc,test_fail_waiter,

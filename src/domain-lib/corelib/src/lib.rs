@@ -22,6 +22,26 @@ pub struct RawFrame {
     pub kaddr: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CacheFrameAllocOutcome {
+    Frame(RawFrame),
+    ReserveDenied,
+    Exhausted,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameAllocatorStats {
+    pub managed: usize,
+    pub free: usize,
+    pub low: usize,
+    pub high: usize,
+    pub pressure_sequence: u64,
+    pub pressure_latched: bool,
+    pub last_request: usize,
+    pub last_free_before: usize,
+    pub last_free_after: usize,
+}
+
 pub mod constants {
     pub use pconst::*;
 
@@ -85,7 +105,10 @@ pub trait CoreFunction: Send + Sync {
     fn sys_alloc_pages(&self, domain_id: u64, n: usize) -> *mut u8;
     fn sys_free_pages(&self, domain_id: u64, p: *mut u8, n: usize);
     fn sys_try_alloc_frame(&self, domain_id: u64, n: usize) -> Option<RawFrame>;
+    fn sys_try_alloc_cache_frame(&self, domain_id: u64, n: usize) -> CacheFrameAllocOutcome;
     fn sys_free_frame(&self, domain_id: u64, frame: RawFrame, n: usize);
+    fn sys_frame_allocator_stats(&self) -> FrameAllocatorStats;
+    fn sys_set_frame_watermarks(&self, low: usize, high: usize) -> bool;
     fn sys_write_console(&self, s: &str);
     fn sys_backtrace(&self, domain_id: u64);
     fn sys_trampoline_addr(&self) -> usize;
@@ -128,7 +151,7 @@ mod core_impl {
     use task_meta::{TaskMeta, TaskOperation};
 
     use super::{AlienError, AlienResult, OnceGet};
-    use crate::{CoreFunction, RawFrame};
+    use crate::{CacheFrameAllocOutcome, CoreFunction, FrameAllocatorStats, RawFrame};
 
     static CORE_FUNC: Once<&'static dyn CoreFunction> = Once::new();
 
@@ -163,8 +186,22 @@ mod core_impl {
         CORE_FUNC.get_must().sys_try_alloc_frame(domain_id, n)
     }
 
+    pub fn try_alloc_cache_raw_frame(n: usize, domain_id: u64) -> CacheFrameAllocOutcome {
+        CORE_FUNC
+            .get_must()
+            .sys_try_alloc_cache_frame(domain_id, n)
+    }
+
     pub fn free_raw_frame(frame: RawFrame, n: usize, domain_id: u64) {
         CORE_FUNC.get_must().sys_free_frame(domain_id, frame, n);
+    }
+
+    pub fn frame_allocator_stats() -> FrameAllocatorStats {
+        CORE_FUNC.get_must().sys_frame_allocator_stats()
+    }
+
+    pub fn set_frame_watermarks(low: usize, high: usize) -> bool {
+        CORE_FUNC.get_must().sys_set_frame_watermarks(low, high)
     }
 
     pub fn write_console(s: &str) {

@@ -9,7 +9,8 @@ mod hooks;
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use basic::{
-    config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker, AlienResult,
+    config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameAllocation,
+    vm::frame::FrameTracker, AlienResult,
 };
 use interface::DomainType;
 use bookkeeping::{
@@ -151,20 +152,34 @@ pub fn arm_test_hook(dentry: &Arc<dyn vfscore::dentry::VfsDentry>, path: &str) {
     let Some((file, _)) = identity(&shim, inode.as_ref()) else {
         return;
     };
-    let (stats, dropped) = {
+    let (stats, dropped, memory, watermark) = {
         let mut state = CACHE.lock();
         match state.hooks.arm(file, path) {
-            hooks::HookArm::None => (None, Vec::new()),
-            hooks::HookArm::Stats => (Some(state.pages.stats()), Vec::new()),
+            hooks::HookArm::None => (None, Vec::new(), false, None),
+            hooks::HookArm::Stats => (Some(state.pages.stats()), Vec::new(), false, None),
             hooks::HookArm::SmallCache => {
                 let dropped = state.pages.set_capacity_for_test(1);
-                (None, dropped)
+                (None, dropped, false, None)
+            }
+            hooks::HookArm::MemoryStats => (None, Vec::new(), true, None),
+            hooks::HookArm::Watermark { low, high } => {
+                (None, Vec::new(), false, Some((low, high)))
             }
         }
     };
     drop(dropped);
     if let Some(stats) = stats {
         hooks::print_stats(stats);
+    }
+    if memory {
+        hooks::print_memory_stats(basic::frame_allocator_stats());
+    }
+    if let Some((low, high)) = watermark {
+        let ok = basic::set_frame_watermarks(low, high);
+        hooks::print_watermark_result(ok, low, high);
+        if ok {
+            hooks::print_memory_stats(basic::frame_allocator_stats());
+        }
     }
 }
 
@@ -551,9 +566,9 @@ fn load_page(
                 fail_load(key, generation);
                 return LoadOutcome::Error(LinuxErrno::ENOMEM);
             }
-            match FrameTracker::try_new(1) {
-                Some(frame) => frame,
-                None => {
+            match FrameTracker::try_new_cache(1) {
+                FrameAllocation::Frame(frame) => frame,
+                FrameAllocation::ReserveDenied | FrameAllocation::Exhausted => {
                     fail_load(key, generation);
                     return LoadOutcome::Error(LinuxErrno::ENOMEM);
                 }

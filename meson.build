@@ -310,8 +310,8 @@ cargo_specs += [{
   'name': 'qemu_guest_ftest',
   'workdir': src_root,
   'target_dir': join_paths(build_root, 'cargo', 'qemu-guest-musl'),
-  'outputs': ['qemu_guest_fat_identity', 'qemu_guest_page_cache'],
-  'artifacts': ['fat-identity', 'page-cache'],
+  'outputs': ['qemu_guest_fat_identity', 'qemu_guest_page_cache', 'qemu_guest_memory'],
+  'artifacts': ['fat-identity', 'page-cache', 'memory'],
   'cargo_args': [
     'build',
     '--locked',
@@ -324,6 +324,8 @@ cargo_specs += [{
     'fat-identity',
     '--bin',
     'page-cache',
+    '--bin',
+    'memory',
   ],
   'env': [
     'RUSTFLAGS=-C link-self-contained=yes -C target-feature=+crt-static -C link-arg='
@@ -680,6 +682,7 @@ disk_file_specs = [
   bash_source + '::bash',
   join_paths(build_root, 'qemu_guest_fat_identity') + '::fat-identity',
   join_paths(build_root, 'qemu_guest_page_cache') + '::page-cache',
+  join_paths(build_root, 'qemu_guest_memory') + '::memory',
   join_paths(build_root, 'qemu_guest_dvfs') + '::dvfs',
   join_paths(build_root, 'qemu_guest_dlog') + '::dlog',
   join_paths(build_root, 'qemu_guest_dtest') + '::dtest',
