@@ -6,6 +6,7 @@ use alloc::{
     sync::Arc,
     vec::Vec,
 };
+use core::ops::Bound;
 
 use basic::{config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker};
 use interface::{MapRequest, MapTicket};
@@ -206,11 +207,19 @@ pub(crate) struct FailureCompletion {
     pub tickets: Vec<Arc<WaitTicket>>,
 }
 
+pub(crate) enum AbortRevokeResult {
+    Restored,
+    Released(Option<Arc<CachedPage>>),
+    TemporarilyPinned,
+    Quarantined,
+}
+
 pub(crate) struct PageCache {
     capacity: usize,
     next_generation: u64,
     next_seq: u64,
     entries: BTreeMap<PageKey, LiveEntry>,
+    generation_keys: BTreeMap<u64, PageKey>,
     loading: BTreeMap<u64, LoadingSlot>,
     retired: BTreeMap<u64, RetiredEntry>,
     victims: BTreeSet<(u64, PageKey)>,
@@ -238,12 +247,26 @@ pub(crate) struct PageCache {
 }
 
 impl PageCache {
+    fn insert_live_entry(&mut self, key: PageKey, entry: LiveEntry) {
+        self.generation_keys.insert(entry.generation, key);
+        self.entries.insert(key, entry);
+    }
+
+    fn remove_live_entry(&mut self, key: &PageKey) -> Option<LiveEntry> {
+        let entry = self.entries.remove(key)?;
+        if self.generation_keys.get(&entry.generation) == Some(key) {
+            self.generation_keys.remove(&entry.generation);
+        }
+        Some(entry)
+    }
+
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
             next_generation: 0,
             next_seq: 0,
             entries: BTreeMap::new(),
+            generation_keys: BTreeMap::new(),
             loading: BTreeMap::new(),
             retired: BTreeMap::new(),
             victims: BTreeSet::new(),
@@ -350,7 +373,7 @@ impl PageCache {
             let Some((seq, victim_key)) = self.victims.pop_first() else {
                 return Admit::Full;
             };
-            let removed = self.entries.remove(&victim_key);
+            let removed = self.remove_live_entry(&victim_key);
             match removed {
                 Some(entry)
                     if entry.page.is_some()
@@ -370,7 +393,7 @@ impl PageCache {
                     }
                 }
                 Some(entry) => {
-                    self.entries.insert(victim_key, entry);
+                    self.insert_live_entry(victim_key, entry);
                     return Admit::Full;
                 }
                 None => return Admit::Full,
@@ -382,7 +405,7 @@ impl PageCache {
         if frame_charged {
             self.allocated_loading += 1;
         }
-        self.entries.insert(
+        self.insert_live_entry(
             key,
             LiveEntry {
                 generation,
@@ -416,7 +439,7 @@ impl PageCache {
             return Admit::GenerationExhausted;
         };
         self.mapped_loading += 1;
-        self.entries.insert(
+        self.insert_live_entry(
             key,
             LiveEntry {
                 generation,
@@ -526,7 +549,9 @@ impl PageCache {
                     }
                 }
                 if detach_live {
-                    let removed = self.entries.remove(&key).expect("detached entry missing");
+                    let removed = self
+                        .remove_live_entry(&key)
+                        .expect("detached entry missing");
                     self.ready -= 1;
                     self.mapped_ready -= 1;
                     return removed.page;
@@ -544,7 +569,9 @@ impl PageCache {
                             .tickets
                             .get(&generation)
                             .map_or(false, |set| !set.is_empty());
-                        if !has_tickets {
+                        if !has_tickets && !self.revoking.contains(&generation) {
+                            self.quarantined.remove(&generation);
+                            self.revoking.remove(&generation);
                             let removed = self.retired.remove(&generation);
                             return removed.map(|entry| entry.page);
                         }
@@ -605,7 +632,7 @@ impl PageCache {
         let page = Arc::new(CachedPage::new(key, generation, frame, valid_len));
         let waiter_count = slot.waiters.len();
         let pins = waiter_count.saturating_add(1);
-        self.entries.insert(
+        self.insert_live_entry(
             key,
             LiveEntry {
                 generation,
@@ -656,12 +683,11 @@ impl PageCache {
                 }
             }
         }
-        if slot.key == key {
-            if let Some(entry) = self.entries.get(&key) {
-                if entry.generation == generation && entry.page.is_none() {
-                    self.entries.remove(&key);
-                }
-            }
+        let matches_loading = self.entries.get(&key).map_or(false, |entry| {
+            entry.generation == generation && entry.page.is_none()
+        });
+        if slot.key == key && matches_loading {
+            self.remove_live_entry(&key);
         }
         for ticket in &slot.waiters {
             ticket.complete_retry();
@@ -681,7 +707,7 @@ impl PageCache {
             .collect();
         let mut dropped = Vec::new();
         for key in keys {
-            let Some(entry) = self.entries.remove(&key) else {
+            let Some(entry) = self.remove_live_entry(&key) else {
                 continue;
             };
             self.invalidations = self.invalidations.saturating_add(1);
@@ -748,7 +774,7 @@ impl PageCache {
             let Some((seq, key)) = self.victims.pop_first() else {
                 break;
             };
-            let Some(entry) = self.entries.remove(&key) else {
+            let Some(entry) = self.remove_live_entry(&key) else {
                 continue;
             };
             if entry.page.is_none()
@@ -759,7 +785,7 @@ impl PageCache {
                 if entry.seq == Some(seq) {
                     self.victims.insert((seq, key));
                 }
-                self.entries.insert(key, entry);
+                self.insert_live_entry(key, entry);
                 continue;
             }
             self.ready -= 1;
@@ -928,12 +954,21 @@ impl PageCache {
         if !empty {
             return None;
         }
-        if let Some(entry_key) = self
-            .entries
-            .iter()
-            .find(|(_, entry)| entry.generation == generation && entry.page.is_some())
-            .map(|(key, _)| *key)
-        {
+        if self.revoking.contains(&generation) {
+            return None;
+        }
+        self.quarantined.remove(&generation);
+        self.revoking.remove(&generation);
+        let entry_key = self
+            .generation_keys
+            .get(&generation)
+            .copied()
+            .filter(|key| {
+                self.entries
+                    .get(key)
+                    .map_or(false, |entry| entry.generation == generation && entry.page.is_some())
+            });
+        if let Some(entry_key) = entry_key {
             let fallback_seq = self.next_seq();
             let mut detach = false;
             let mut reactivated = false;
@@ -969,8 +1004,7 @@ impl PageCache {
             }
             if detach {
                 let removed = self
-                    .entries
-                    .remove(&entry_key)
+                    .remove_live_entry(&entry_key)
                     .expect("detached entry disappeared");
                 self.ready -= 1;
                 self.mapped_ready -= 1;
@@ -980,6 +1014,8 @@ impl PageCache {
         }
         if let Some(retired) = self.retired.get(&generation) {
             if retired.pins == 0 {
+                self.quarantined.remove(&generation);
+                self.revoking.remove(&generation);
                 return self.retired.remove(&generation).map(|entry| entry.page);
             }
         }
@@ -988,7 +1024,7 @@ impl PageCache {
 
     pub fn begin_revoke_mapped_victim(&mut self) -> Option<u64> {
         let (seq, key) = self.mapped_victims.pop_first()?;
-        let Some(entry) = self.entries.remove(&key) else {
+        let Some(entry) = self.remove_live_entry(&key) else {
             return None;
         };
         if entry.page.is_none()
@@ -996,7 +1032,7 @@ impl PageCache {
             || entry.seq != Some(seq)
             || entry.class != PageClass::Mapped
         {
-            self.entries.insert(key, entry);
+            self.insert_live_entry(key, entry);
             return None;
         }
         let generation = entry.generation;
@@ -1006,7 +1042,7 @@ impl PageCache {
             .get(&generation)
             .map_or(false, |set| !set.is_empty());
         if !has_tickets {
-            self.entries.insert(
+            self.insert_live_entry(
                 key,
                 LiveEntry {
                     generation,
@@ -1047,6 +1083,39 @@ impl PageCache {
             batch.push(*ticket);
         }
         !batch.is_empty()
+    }
+
+    pub fn next_ticket_batch(
+        &self,
+        generations: &[u64],
+        generation_index: &mut usize,
+        after: &mut Option<MapTicket>,
+        batch: &mut Vec<MapTicket>,
+        limit: usize,
+    ) -> bool {
+        batch.clear();
+        while batch.len() < limit && *generation_index < generations.len() {
+            let generation = generations[*generation_index];
+            if let Some(set) = self.tickets.get(&generation) {
+                let mut use_after = *after;
+                let iterator = match use_after {
+                    Some(last) => set.range((Bound::Excluded(last), Bound::Unbounded)),
+                    None => set.range(..),
+                };
+                for ticket in iterator {
+                    batch.push(*ticket);
+                    use_after = Some(*ticket);
+                    *after = use_after;
+                    if batch.len() == limit {
+                        return true;
+                    }
+                }
+                *after = use_after;
+            }
+            *generation_index += 1;
+            *after = None;
+        }
+        *generation_index < generations.len()
     }
 
     pub fn acknowledge_revoke_tickets(&mut self, generation: u64, acks: &[interface::RevokeAck]) {
@@ -1091,7 +1160,61 @@ impl PageCache {
     }
 
     pub fn quarantine_generation(&mut self, generation: u64) {
+        self.revoking.remove(&generation);
         self.quarantined.insert(generation);
+    }
+
+    pub fn is_key_quarantined(&self, key: PageKey) -> bool {
+        self.entries
+            .get(&key)
+            .map_or(false, |entry| self.quarantined.contains(&entry.generation))
+    }
+
+    pub fn is_revoking_empty(&self) -> bool {
+        self.revoking.is_empty()
+    }
+
+    pub fn abort_revoke_generation(&mut self, generation: u64) -> AbortRevokeResult {
+        if self.quarantined.contains(&generation) {
+            self.revoking.remove(&generation);
+            return AbortRevokeResult::Quarantined;
+        }
+        self.revoking.remove(&generation);
+        let Some(retired) = self.retired.get(&generation) else {
+            return AbortRevokeResult::Released(None);
+        };
+        if retired.pins != 0 {
+            self.quarantined.insert(generation);
+            return AbortRevokeResult::Quarantined;
+        }
+        let has_tickets = self
+            .tickets
+            .get(&generation)
+            .map_or(false, |set| !set.is_empty());
+        if !has_tickets {
+            self.quarantined.remove(&generation);
+            return AbortRevokeResult::Released(
+                self.retired.remove(&generation).map(|entry| entry.page),
+            );
+        }
+        let retired = self.retired.remove(&generation).expect("retired disappeared");
+        let key = retired.page.info.key;
+        let seq = self.next_seq();
+        self.insert_live_entry(
+            key,
+            LiveEntry {
+                generation,
+                page: Some(retired.page),
+                pins: 0,
+                seq: Some(seq),
+                class: PageClass::Mapped,
+            },
+        );
+        self.mapped_victims.insert((seq, key));
+        self.ready += 1;
+        self.mapped_ready += 1;
+        self.evictions = self.evictions.saturating_sub(1);
+        AbortRevokeResult::Restored
     }
 
     pub fn generations_in_range(&self, first: PageKey, last: PageKey) -> Vec<u64> {

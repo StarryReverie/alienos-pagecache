@@ -8,7 +8,6 @@ use std::{
 };
 
 const PAGE_SIZE: usize = 4096;
-const ENOMEM: i32 = 12;
 
 extern "C" {
     fn mmap(
@@ -20,6 +19,12 @@ extern "C" {
         offset: i64,
     ) -> *mut u8;
     fn munmap(addr: *mut u8, length: usize) -> i32;
+    fn fork() -> i32;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn pipe(fds: *mut i32) -> i32;
+    fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+    fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+    fn close(fd: i32) -> i32;
 }
 
 fn open_hook(path: &str) -> io::Result<File> {
@@ -154,30 +159,36 @@ fn mapped_byte(page: usize, offset: usize) -> u8 {
 }
 
 fn write_pattern_file(path: &str, pages: usize) -> io::Result<()> {
+    const CHUNK_PAGES: usize = 64;
     let mut writer = OpenOptions::new()
         .create(true)
         .mode(0o600)
         .write(true)
         .open(path)?;
-    let mut page = vec![0u8; PAGE_SIZE];
-    for page_index in 0..pages {
-        for (offset, byte) in page.iter_mut().enumerate() {
-            *byte = mapped_byte(page_index, offset);
+    let mut chunk = vec![0u8; CHUNK_PAGES * PAGE_SIZE];
+    let mut done = 0usize;
+    while done < pages {
+        let count = core::cmp::min(CHUNK_PAGES, pages - done);
+        for page_index in done..done + count {
+            let base = (page_index - done) * PAGE_SIZE;
+            for offset in 0..PAGE_SIZE {
+                chunk[base + offset] = mapped_byte(page_index, offset);
+            }
         }
-        writer.write_all(&page)?;
+        writer.write_all(&chunk[..count * PAGE_SIZE])?;
+        done += count;
     }
     Ok(())
 }
 
 fn verify_page(addr: *mut u8, page: usize) -> bool {
-    let start = page * PAGE_SIZE;
-    for offset in 0..PAGE_SIZE {
-        let value = unsafe { core::ptr::read_volatile(addr.add(start + offset)) };
-        if value != mapped_byte(page, offset) {
-            return false;
-        }
+    let mut expected = [0u8; PAGE_SIZE];
+    for (offset, byte) in expected.iter_mut().enumerate() {
+        *byte = mapped_byte(page, offset);
     }
-    true
+    let start = page * PAGE_SIZE;
+    let mapped = unsafe { core::slice::from_raw_parts(addr.add(start), PAGE_SIZE) };
+    mapped == expected
 }
 
 fn allocate_anonymous(pages: usize) -> io::Result<*mut u8> {
@@ -244,6 +255,261 @@ fn mapped_pressure(pages: usize, anon_pages: usize) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     println!("MEMORY_MAPPED_PRESSURE_OK");
+    Ok(())
+}
+
+fn idle_pressure(file_pages: usize, anon_pages: usize) -> io::Result<()> {
+    let path = "/tests/memory-idle-mapped-file.bin";
+    write_pattern_file(path, file_pages)?;
+    let file = File::open(path)?;
+    let len = file_pages * PAGE_SIZE;
+    let addr = unsafe {
+        mmap(
+            core::ptr::null_mut(),
+            len,
+            1,
+            2,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if addr as usize == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    for page in 0..file_pages {
+        if !verify_page(addr, page) {
+            return Err(io::Error::other("idle warm data mismatch"));
+        }
+    }
+    println!("MEMORY_IDLE_BEGIN");
+    let mut go = [-1i32; 2];
+    let mut done = [-1i32; 2];
+    let mut release = [-1i32; 2];
+    unsafe {
+        if pipe(go.as_mut_ptr()) != 0
+            || pipe(done.as_mut_ptr()) != 0
+            || pipe(release.as_mut_ptr()) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let pid = unsafe { fork() };
+    if pid < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if pid == 0 {
+        unsafe {
+            close(go[1]);
+            close(done[0]);
+            close(release[1]);
+        }
+        let mut byte = 0u8;
+        if unsafe { read(go[0], &mut byte, 1) } != 1 {
+            return Err(io::Error::other("child wait go failed"));
+        }
+        let phase_pages = anon_pages / 2;
+        let anon_first = allocate_anonymous(phase_pages)?;
+        wait_for_worker();
+        println!("MEMORY_IDLE_PHASE1_BEGIN");
+        let _phase1_stats = memstats()?;
+        let anon_second = allocate_anonymous(anon_pages - phase_pages)?;
+        wait_for_worker();
+        println!("MEMORY_IDLE_PHASE2_BEGIN");
+        let _phase2_stats = memstats()?;
+        let done_byte = b'D';
+        if unsafe { write(done[1], &done_byte, 1) } != 1 {
+            return Err(io::Error::other("child done signal failed"));
+        }
+        if unsafe { read(release[0], &mut byte, 1) } != 1 {
+            return Err(io::Error::other("child release signal failed"));
+        }
+        println!("MEMORY_IDLE_CHILD_OK");
+        if unsafe { munmap(anon_first, phase_pages * PAGE_SIZE) } != 0
+            || unsafe { munmap(anon_second, (anon_pages - phase_pages) * PAGE_SIZE) } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe {
+            close(go[0]);
+            close(done[1]);
+            close(release[0]);
+        }
+        std::process::exit(0);
+    }
+    unsafe {
+        close(go[0]);
+        close(done[1]);
+        close(release[0]);
+    }
+    let _watermark = open_hook("/tests/cache-hook-watermarkrel-p64-32.bin")?;
+    println!("MEMORY_IDLE_BEFORE_BEGIN");
+    let _before = memstats()?;
+    let go_byte = b'G';
+    if unsafe { write(go[1], &go_byte, 1) } != 1 {
+        return Err(io::Error::other("parent go signal failed"));
+    }
+    let mut byte = 0u8;
+    if unsafe { read(done[0], &mut byte, 1) } != 1 {
+        return Err(io::Error::other("parent wait child failed"));
+    }
+    println!("MEMORY_IDLE_AFTER_BEGIN");
+    let _after = memstats()?;
+    let release_byte = b'R';
+    if unsafe { write(release[1], &release_byte, 1) } != 1 {
+        return Err(io::Error::other("parent release signal failed"));
+    }
+    let mut status = 0i32;
+    if unsafe { waitpid(pid, &mut status, 0) } != pid || status != 0 {
+        return Err(io::Error::other("child did not exit cleanly"));
+    }
+    println!("MEMORY_IDLE_VERIFY_BEGIN");
+    for page in 0..file_pages {
+        if !verify_page(addr, page) {
+            return Err(io::Error::other("idle parent refault mismatch"));
+        }
+    }
+    println!("MEMORY_IDLE_WARM_BEGIN");
+    let _warm = memstats()?;
+    for page in 0..file_pages {
+        if !verify_page(addr, page) {
+            return Err(io::Error::other("idle parent second pass mismatch"));
+        }
+    }
+    println!("MEMORY_IDLE_SECOND_BEGIN");
+    let _second = memstats()?;
+    unsafe {
+        close(go[1]);
+        close(done[0]);
+        close(release[1]);
+    }
+    if unsafe { munmap(addr, len) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    println!("MEMORY_IDLE_OK");
+    Ok(())
+}
+
+fn revoke_unmap_race() -> io::Result<()> {
+    let _cap = open_hook("/tests/cache-hook-cap1-p0-0.bin")?;
+    let _pause = open_hook("/tests/cache-hook-mappedpause-p0-0.bin")?;
+    let path = "/tests/memory-revoke-race.bin";
+    write_pattern_file(path, 1)?;
+    let file = File::open(path)?;
+    let addr = unsafe {
+        mmap(
+            core::ptr::null_mut(),
+            PAGE_SIZE,
+            1,
+            2,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if addr as usize == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    if !verify_page(addr, 0) {
+        return Err(io::Error::other("revoke race warm data mismatch"));
+    }
+    let _watermark = open_hook("/tests/cache-hook-watermarkrel-p64-32.bin")?;
+    println!("MEMORY_REVOKE_RACE_BEGIN");
+    let _before = memstats()?;
+    let anon = allocate_anonymous(128)?;
+    open_hook("/tests/cache-hook-mappedwait-p0-0.bin")?;
+    let _paused = memstats()?;
+    if unsafe { munmap(addr, PAGE_SIZE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    open_hook("/tests/cache-hook-mappedrelease-p0-0.bin")?;
+    open_hook("/tests/cache-hook-reclaimdone-p0-0.bin")?;
+    if unsafe { munmap(anon, 128 * PAGE_SIZE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _after = memstats()?;
+    println!("MEMORY_REVOKE_RACE_OK");
+    Ok(())
+}
+
+fn fence_quarantine() -> io::Result<()> {
+    let _cap = open_hook("/tests/cache-hook-cap1-p0-0.bin")?;
+    let _fail = open_hook("/tests/cache-hook-revokefail-p0-0.bin")?;
+    let path = "/tests/memory-fence-file.bin";
+    write_pattern_file(path, 1)?;
+    let file = File::open(path)?;
+    let addr = unsafe {
+        mmap(
+            core::ptr::null_mut(),
+            PAGE_SIZE,
+            1,
+            2,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if addr as usize == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    if !verify_page(addr, 0) {
+        return Err(io::Error::other("fence warm data mismatch"));
+    }
+    let _watermark = open_hook("/tests/cache-hook-watermarkrel-p64-32.bin")?;
+    println!("MEMORY_FENCE_CHECK_BEGIN");
+    let _before = memstats()?;
+    let anon = allocate_anonymous(128)?;
+    wait_for_worker();
+    let _after = memstats()?;
+    if !verify_page(addr, 0) {
+        return Err(io::Error::other("quarantined mapping data mismatch"));
+    }
+    if unsafe { munmap(anon, 128 * PAGE_SIZE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { munmap(addr, PAGE_SIZE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _released = memstats()?;
+    println!("MEMORY_FENCE_OK");
+    Ok(())
+}
+
+fn beyond_ram(pages: usize) -> io::Result<()> {
+    let path = "/tests/memory-beyond-ram-file.bin";
+    let file = File::open(path)?;
+    let len = pages * PAGE_SIZE;
+    let addr = unsafe {
+        mmap(
+            core::ptr::null_mut(),
+            len,
+            1,
+            2,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    if addr as usize == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    println!("MEMORY_BEYOND_BEGIN");
+    let _before = memstats()?;
+    println!("MEMORY_BEYOND_CHECK_BEGIN");
+    for page in 0..pages {
+        if !verify_page(addr, page) {
+            return Err(io::Error::other("beyond forward mismatch"));
+        }
+    }
+    let _forward = memstats()?;
+    println!("MEMORY_BEYOND_FORWARD_BEGIN");
+    for page in (0..pages).rev() {
+        if !verify_page(addr, page) {
+            return Err(io::Error::other("beyond reverse mismatch"));
+        }
+    }
+    let _reverse = memstats()?;
+    println!("MEMORY_BEYOND_REVERSE_BEGIN");
+    if unsafe { munmap(addr, len) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    println!("MEMORY_BEYOND_OK");
     Ok(())
 }
 
@@ -315,16 +581,12 @@ fn reserve_denied(low: usize, high: usize) -> io::Result<()> {
     let _before = memstats()?;
 
     let mut reader = File::open(path)?;
-    match reader.read(&mut buf) {
-        Ok(_) => {
-            println!("MEMORY_RESERVE_UNEXPECTED_SUCCESS");
-            return Ok(());
-        }
-        Err(error) if error.raw_os_error() == Some(ENOMEM) => {}
-        Err(error) => return Err(error),
+    reader.read_exact(&mut buf)?;
+    if buf != page {
+        return Err(io::Error::other("reserve fallback data mismatch"));
     }
     let _after = memstats()?;
-    println!("MEMORY_RESERVE_DENIED_OK");
+    println!("MEMORY_RESERVE_FALLBACK_OK");
     Ok(())
 }
 
@@ -363,6 +625,17 @@ fn main() -> io::Result<()> {
             let pages = env::args().nth(2).unwrap().parse().unwrap();
             pressure_exhaust(pages)
         }
+        Some("idle-pressure") => {
+            let file_pages = env::args().nth(2).unwrap().parse().unwrap();
+            let anon_pages = env::args().nth(3).unwrap().parse().unwrap();
+            idle_pressure(file_pages, anon_pages)
+        }
+        Some("beyond-ram") => {
+            let pages = env::args().nth(2).unwrap().parse().unwrap();
+            beyond_ram(pages)
+        }
+        Some("fence-quarantine") => fence_quarantine(),
+        Some("revoke-race") => revoke_unmap_race(),
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "usage: memory")),
     }
 }

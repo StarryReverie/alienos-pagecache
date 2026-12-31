@@ -323,6 +323,40 @@ pub(crate) fn run_mmap_mutation() -> io::Result<()> {
     assert_eq!(got, expected);
     unmap(addr, 2 * PAGE_SIZE);
     println!("PAGE_CACHE_MMAP_MUTATION_RACE_END");
+
+    let alias_path = unused_test_path("mmap-mutation-aliases")?;
+    let alias_bytes: Vec<u8> = (0..2 * PAGE_SIZE)
+        .map(|index| ((index * 41) % 251) as u8)
+        .collect();
+    let mut alias_writer = create_with(&alias_path, &alias_bytes)?;
+    let alias_file = File::open(&alias_path)?;
+    let mut aliases = Vec::new();
+    for _ in 0..40 {
+        aliases.push((map_file(&alias_file, 0, PAGE_SIZE), 0usize));
+    }
+    for _ in 0..20 {
+        aliases.push((
+            map_file(&alias_file, PAGE_SIZE as i64, PAGE_SIZE),
+            PAGE_SIZE,
+        ));
+    }
+    for &(mapped, offset) in &aliases {
+        check_mapping(mapped, PAGE_SIZE, &alias_bytes[offset..offset + PAGE_SIZE]);
+    }
+    alias_writer.seek(SeekFrom::Start(0))?;
+    alias_writer.write_all(b"fresh")?;
+    alias_writer.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    alias_writer.write_all(b"next!")?;
+    let mut updated = alias_bytes.clone();
+    updated[..5].copy_from_slice(b"fresh");
+    updated[PAGE_SIZE..PAGE_SIZE + 5].copy_from_slice(b"next!");
+    for &(mapped, offset) in &aliases {
+        check_mapping(mapped, PAGE_SIZE, &updated[offset..offset + PAGE_SIZE]);
+    }
+    for &(mapped, _) in &aliases {
+        unmap(mapped, PAGE_SIZE);
+    }
+    println!("PAGE_CACHE_MMAP_MUTATION_ALIASES_END");
     println!("PAGE_CACHE_MMAP_MUTATION_OK");
     Ok(())
 }

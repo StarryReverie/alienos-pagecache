@@ -241,7 +241,10 @@ impl CacheBlkDeviceDomain for GenericBlockDevice {
     }
 }
 
-pub const MAX_BLOCK_CACHE_FRAMES: usize = 1024 * 4 * 4;
+/// 2048 * 4 KiB = 8 MiB. Leaves kernel-heap headroom for other shared
+/// allocations; block-cache pressure reclaim and dynamic kernel/shared heaps
+/// remain follow-up work.
+pub const MAX_BLOCK_CACHE_FRAMES: usize = 2048;
 
 define_unwind_for_CacheBlkDeviceDomain!(GenericBlockDevice);
 

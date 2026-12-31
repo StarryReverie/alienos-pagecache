@@ -561,6 +561,15 @@ pub fn do_load_page_fault(addr: usize, write: bool) -> AlienResult<()> {
                         return Ok(());
                     }
                     MapAcquireOutcome::Retry => {
+                        {
+                            let mut mmap = task.address_space.mmap.lock();
+                            if matches!(
+                                mmap.slot(page),
+                                Some(PageSlot::Pending { req: pending, .. }) if *pending == req
+                            ) {
+                                mmap.remove_slot(page);
+                            }
+                        }
                         basic::yield_now()?;
                     }
                     MapAcquireOutcome::Frame(mapped) => {

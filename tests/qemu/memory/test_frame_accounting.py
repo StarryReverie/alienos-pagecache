@@ -77,7 +77,7 @@ def test_memory_profile(qemu, memory_mb, min_managed):
 )
 @pytest.mark.default_suite
 @pytest.mark.memory_suite
-def test_cache_reserve_denied(qemu, profile):
+def test_cache_reserve_denied_falls_back_to_backend(qemu, profile):
     console = run_memory(qemu, "stats", "MEMORY_STATS_OK")
     region = console.split("MEMORY_STATS_BEGIN", 1)[1]
     stats = memory_stats(region)
@@ -86,7 +86,7 @@ def test_cache_reserve_denied(qemu, profile):
     managed = initial["managed"]
     low = min(initial["free"], managed - 33)
     high = low + 32
-    marker = "MEMORY_RESERVE_DENIED_OK"
+    marker = "MEMORY_RESERVE_FALLBACK_OK"
     console = run_memory(qemu, f"reserve-denied {low} {high}", marker, timeout=60.0)
     region = console.split("MEMORY_RESERVE_CHECK_BEGIN", 1)[1]
     snapshots = memory_stats(region)

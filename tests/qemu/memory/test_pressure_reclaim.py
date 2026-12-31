@@ -129,3 +129,123 @@ def test_anonymous_allocation_waits_for_reclaimed_frames(qemu):
     assert after["pressure_events"] > before["pressure_events"]
     assert cache_after["active_pressure_releases"] > cache_before["active_pressure_releases"]
     assert cache_after["pressure_releases"] > cache_before["pressure_releases"]
+
+
+@pytest.mark.image("qemu-trace-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_idle_mapper_reclaimed_by_anonymous_consumer(qemu):
+    file_pages = 520
+    run_memory(qemu, "warm-active", "MEMORY_WARM_ACTIVE_OK", timeout=60.0)
+    console = run_memory(
+        qemu,
+        f"idle-pressure {file_pages} 512",
+        "MEMORY_IDLE_OK",
+        timeout=120.0,
+    )
+    full_region = console.split("MEMORY_IDLE_BEGIN", 1)[1]
+    before_region = full_region.split("MEMORY_IDLE_BEFORE_BEGIN", 1)[1].split(
+        "MEMORY_IDLE_PHASE1_BEGIN", 1
+    )[0]
+    after_region = full_region.split("MEMORY_IDLE_AFTER_BEGIN", 1)[1].split(
+        "MEMORY_IDLE_VERIFY_BEGIN", 1
+    )[0]
+    warm_region = full_region.split("MEMORY_IDLE_WARM_BEGIN", 1)[1].split(
+        "MEMORY_IDLE_SECOND_BEGIN", 1
+    )[0]
+    second_region = full_region.split("MEMORY_IDLE_SECOND_BEGIN", 1)[1]
+
+    before = cache_stats(before_region)[0]
+    after = cache_stats(after_region)[0]
+    warm = cache_stats(warm_region)[0]
+    second = cache_stats(second_region)[0]
+    assert "MEMORY_IDLE_CHILD_OK" in full_region
+    phase1_region = full_region.split("MEMORY_IDLE_PHASE1_BEGIN", 1)[1].split(
+        "MEMORY_IDLE_PHASE2_BEGIN", 1
+    )[0]
+    phase2_region = full_region.split("MEMORY_IDLE_PHASE2_BEGIN", 1)[1].split(
+        "MEMORY_IDLE_CHILD_OK", 1
+    )[0]
+    phase1 = cache_stats(phase1_region)[0]
+    phase2 = cache_stats(phase2_region)[0]
+    assert phase1["active_pressure_releases"] > before["active_pressure_releases"]
+    assert phase1["mapped_pressure_releases"] == before["mapped_pressure_releases"]
+    assert phase2["mapped_pressure_releases"] > phase1["mapped_pressure_releases"]
+    assert after["active_ready"] < before["active_ready"]
+    assert after["mapped_ready"] < before["mapped_ready"]
+    assert warm["mapped_ready"] == file_pages
+    assert second["mapped_ready"] == file_pages
+    assert second["misses"] == warm["misses"]
+    assert second["evictions"] == warm["evictions"]
+    assert second["quarantined"] == 0
+
+
+@pytest.mark.image("qemu-trace-pressure-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_file_mapping_traversal_exceeds_available_memory(qemu):
+    pages = 18000
+    console = run_memory(
+        qemu,
+        f"beyond-ram {pages}",
+        "MEMORY_BEYOND_OK",
+        timeout=240.0,
+    )
+    region = console.split("MEMORY_BEYOND_CHECK_BEGIN", 1)[1]
+    snapshots = cache_stats(region)
+    assert snapshots
+    final = snapshots[-1]
+    assert final["mapped_pressure_releases"] > 0
+    assert final["pressure_releases"] > 0
+    assert final["quarantined"] == 0
+
+
+@pytest.mark.image("qemu-trace-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_mapped_cache_unmap_during_reclaim(qemu):
+    console = run_memory(
+        qemu,
+        "revoke-race",
+        "MEMORY_REVOKE_RACE_OK",
+        timeout=120.0,
+    )
+    region = console.split("MEMORY_REVOKE_RACE_BEGIN", 1)[1]
+    snapshots = cache_stats(region)
+    assert len(snapshots) >= 3
+    before, paused, after = snapshots[:3]
+    assert before["mapped_ready"] == 1
+    assert paused["mapped_ready"] == 0
+    assert paused["retired"] >= 1
+    assert paused["quarantined"] == 0
+    assert after["mapped_ready"] == 0
+    assert after["retired"] == 0
+    assert after["pinned"] == 0
+    assert after["quarantined"] == 0
+    assert after["mapped_pressure_releases"] >= before["mapped_pressure_releases"] + 1
+
+
+@pytest.mark.image("qemu-trace-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_mapped_cache_fence_failure_quarantines_and_releases(qemu):
+    console = run_memory(
+        qemu,
+        "fence-quarantine",
+        "MEMORY_FENCE_OK",
+        timeout=120.0,
+    )
+    region = console.split("MEMORY_FENCE_CHECK_BEGIN", 1)[1]
+    snapshots = cache_stats(region)
+    assert len(snapshots) >= 3
+    before, after, released = snapshots[:3]
+    assert before["quarantined"] == 0
+    assert after["quarantined"] == before["quarantined"] + 1
+    assert after["quarantined"] > 0
+    assert after["retired"] >= 1
+    assert after["mapped_ready"] < before["mapped_ready"]
+    assert after["mapped_pressure_releases"] == before["mapped_pressure_releases"]
+    assert released["quarantined"] == 0
+    assert released["retired"] == 0
+    assert released["mapped_ready"] == after["mapped_ready"]
+    assert released["pinned"] == 0

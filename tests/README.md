@@ -5,7 +5,9 @@ Image targets describe build configuration (`qemu-smp-4`, `qemu-trace-smp-2`,
 `qemu-trace-lowmem-smp-2`, `k3-shell-smp-16`); trace aliases exist for each
 configured QEMU hart count and reuse the corresponding kernel artifact and
 trace initramfs. The manifest also records each QEMU target's `memory_mb`;
-`qemu-trace-lowmem-smp-2` uses a 256 MB profile for pressure testing. pytest
+`qemu-trace-lowmem-smp-2` uses a 256 MB profile and `qemu-trace-pressure-smp-2`
+uses the same 256 MB profile with the larger `qemu_disk_pressure.img` FAT disk
+for pressure testing. pytest
 node names and files describe behavior.
 
 ## Cargo workspace
@@ -95,7 +97,7 @@ tests/qemu/
               test_mmap_replacement}.py
   storage/{test_fat_identity,test_fat_write_readback}.py
   domains/{test_vfs_domain_load,test_reject_fs_domain_replace,
-           test_block_domain_replace}.py
+           test_block_domain_replace,test_vfs_replace_during_reclaim}.py
   block/test_read_crash_recovery.py
   apps/{test_hello_runtime,test_llama2_model_load}.py
 ```

@@ -46,6 +46,14 @@ def main() -> int:
             "initramfs": "qemu_initramfs_trace.cpio.gz",
             "disk": "qemu_disk_base.img",
         }
+        manifest["qemu"]["qemu-trace-pressure-smp-2"] = {
+            "platform": "qemu",
+            "smp": 2,
+            "memory_mb": 256,
+            "kernel": "qemu_kernel_smp_2",
+            "initramfs": "qemu_initramfs_trace.cpio.gz",
+            "disk": "qemu_disk_pressure.img",
+        }
     manifest["qemu"]["qemu-crash-smp-2"] = {
         "platform": "qemu",
         "smp": 2,

@@ -720,11 +720,49 @@ foreach spec : disk_file_specs
   disk_args += ['--file', spec]
 endforeach
 
+pressure_disk_args = [
+  '--size-mb',
+  '160',
+  '--text',
+  'hello.txt::alien isolation block read ok\n',
+  '--dir',
+  'domains',
+]
+foreach spec : disk_file_specs
+  pressure_disk_args += ['--file', spec]
+endforeach
+pattern_script = files('build-system/make_pattern.py')
+qemu_large_pattern = custom_target(
+  'qemu_large_pattern',
+  output: 'qemu_large_pattern.bin',
+  command: [
+    python,
+    pattern_script,
+    '--output',
+    '@OUTPUT@',
+    '--pages',
+    '18000',
+  ],
+  build_by_default: false,
+)
+pressure_disk_args += [
+  '--file',
+  join_paths(build_root, 'qemu_large_pattern.bin') + '::memory-beyond-ram-file.bin',
+]
+
 fat_specs = [
   {
     'name': 'qemu_disk_base',
     'output': 'qemu_disk_base.img',
     'args': disk_args,
+    'depends': [],
+    'depend_files': files('src/user/bin/bash'),
+  },
+  {
+    'name': 'qemu_disk_pressure',
+    'output': 'qemu_disk_pressure.img',
+    'args': pressure_disk_args,
+    'depends': [qemu_large_pattern],
     'depend_files': files('src/user/bin/bash'),
   },
 ]
@@ -748,6 +786,7 @@ if have_models and 2 in qemu_harts
     'name': 'qemu_disk_models',
     'output': 'qemu_disk_models.img',
     'args': models_disk_args,
+    'depends': [],
     'depend_files': files(
       'src/user/bin/bash',
       'src/user/capps/models/stories260K.bin',
@@ -769,7 +808,7 @@ foreach spec : fat_specs
         '--output',
         '@OUTPUT@',
       ] + spec['args'],
-      depends: disk_depends,
+      depends: disk_depends + spec['depends'],
       depend_files: spec['depend_files'],
       build_by_default: false,
     ),
@@ -805,6 +844,14 @@ alias_target(
     cargo_targets['qemu_kernel_smp_2'],
     initramfs_targets['qemu_initramfs_trace'],
     fat_targets['qemu_disk_base'],
+  ],
+)
+alias_target(
+  'qemu-trace-pressure-smp-2',
+  [
+    cargo_targets['qemu_kernel_smp_2'],
+    initramfs_targets['qemu_initramfs_trace'],
+    fat_targets['qemu_disk_pressure'],
   ],
 )
 alias_target(

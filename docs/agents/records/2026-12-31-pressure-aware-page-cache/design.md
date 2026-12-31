@@ -79,3 +79,5 @@ The implementation slices are expected to land as coherent commits with their be
 ## Significant design revisions
 
 Initial proposal. The watermark values and batch size are starting parameters. Record measured values and reasons for adjustments at acceptance.
+
+- 2027-01-01: The 18,000-page beyond-RAM traversal exhausted the fixed 64 MiB kernel heap around 10,430 fills because the separate `cache_blk` block-device cache held up to 16,384 4 KiB pages (64 MiB as 8 x 512-byte shared-heap DVec sectors). Bound `MAX_BLOCK_CACHE_FRAMES` to 2048 (8 MiB) in both cache_blk implementations. This preserves the 520-page working set plus FAT metadata while leaving kernel-heap headroom; block-cache pressure reclaim and dynamic page-backed kernel/shared heaps remain separate follow-up work.
