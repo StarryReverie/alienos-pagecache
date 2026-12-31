@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -30,6 +31,37 @@ def pytest_addoption(parser):
         default=str(ROOT / ".logs" / "tests"),
         help="directory for integration and board logs",
     )
+    parser.addoption(
+        "--board",
+        action="store",
+        default=os.environ.get("BOARD_TYPE", "BananaPi"),
+        help="ostool board type for K3 tests (default: %(default)s)",
+    )
+    parser.addoption(
+        "--board-lock-id",
+        action="store",
+        default=os.environ.get("BOARD_LOCK_ID"),
+        help="physical K3 board identity for exclusive lock (or BOARD_LOCK_ID)",
+    )
+    parser.addoption(
+        "--board-reserved",
+        action="store_true",
+        default=os.environ.get("BOARD_RESERVED") == "1",
+        help="confirm exclusive board-service session or single-runner board reservation",
+    )
+    parser.addoption(
+        "--k3-attempts",
+        action="store",
+        type=int,
+        default=3,
+        help="attempts for transient K3 boot failures (default: %(default)s)",
+    )
+    parser.addoption(
+        "--allow-sd-write",
+        action="store_true",
+        default=False,
+        help="allow the K3 SD write test to modify the physical SD card",
+    )
 
 
 def pytest_configure(config):
@@ -58,6 +90,19 @@ def pytest_runtest_makereport(item, call):
     setattr(item, f"_report_{report.when}", report)
 
 
+def pytest_collection_modifyitems(config, items):
+    allow_sd_write = config.getoption("allow_sd_write")
+    allow_models = all(
+        (ROOT / "src" / "user" / "capps" / "models" / name).is_file()
+        for name in ("stories260K.bin", "tok512.bin")
+    )
+    for item in items:
+        if item.get_closest_marker("requires_sd_write") and not allow_sd_write:
+            item.add_marker(pytest.mark.skip(reason="requires --allow-sd-write"))
+        if item.get_closest_marker("requires_models") and not allow_models:
+            item.add_marker(pytest.mark.skip(reason="optional model assets are absent"))
+
+
 @pytest.fixture(scope="session")
 def image_build(request, pytestconfig):
     build_dir = Path(pytestconfig.getoption("build_dir"))
@@ -75,12 +120,15 @@ def image_build(request, pytestconfig):
                 raise pytest.UsageError("image marker expects exactly one target name")
             if item.get_closest_marker("requires_models") is not None and not have_models:
                 continue
+            if (
+                item.get_closest_marker("requires_sd_write") is not None
+                and not pytestconfig.getoption("allow_sd_write")
+            ):
+                continue
             targets.add(str(marker.args[0]))
     manifest_path = build_dir / "image-manifest.json"
     log_dir = Path(pytestconfig.getoption("log_dir"))
     log_dir.mkdir(parents=True, exist_ok=True)
-    if getattr(image_build, "_failed", False):
-        pytest.fail("image build failed in this pytest session")
 
     if targets:
         if pytestconfig.getoption("no_build"):
@@ -100,7 +148,6 @@ def image_build(request, pytestconfig):
             log_path = log_dir / f"{stamp}-pytest-meson-build.log"
             log_path.write_text(result.stdout + result.stderr, encoding="utf-8")
             if result.returncode != 0:
-                image_build._failed = True
                 pytest.fail(
                     f"Meson build failed for targets {sorted(targets)}; log: {log_path}"
                 )
@@ -119,8 +166,8 @@ def image_build(request, pytestconfig):
                         f"missing {key} output for {name!r}: {info.artifact(key)}"
                     )
         elif info.info.get("platform") == "k3":
-            for key in ("kernel", "image"):
-                if not info.artifact(key).is_file():
+            for key in ("kernel", "image", "initramfs", "nvme"):
+                if key in info.info and not info.artifact(key).is_file():
                     pytest.fail(
                         f"missing {key} output for {name!r}: {info.artifact(key)}"
                     )

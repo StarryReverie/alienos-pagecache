@@ -9,8 +9,8 @@ marker string (default: K3_BOOT_OK) and stores the full transcript.
 It does not run saveenv, mmc write, reset, or net list.
 
 Usage:
-    ./scripts/ostool/boot.py
-    ./scripts/ostool/boot.py --image src/build/k3/smp-1/alien-k3-diag.itb
+    python3 tests/support/ostool.py
+    pytest tests/k3/ -m default_suite --board BananaPi --board-lock-id <physical-id> --board-reserved
 """
 from __future__ import annotations
 
