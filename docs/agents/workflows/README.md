@@ -1,5 +1,5 @@
 # Workflows
 
-Use the [development stage workflow](development-stage.md) to start, pause, resume, or close a stage.
+Use the [stage lifecycle workflow](stage-lifecycle.md) to start, pause, resume, or close a stage.
 
-Use the [version control workflow](vcs.md) for branch, history, commit, and merge conventions.
+Use the [version control workflow](vcs.md) for branch, history, commit, merge, and cleanup conventions.
