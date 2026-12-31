@@ -140,6 +140,55 @@ def test_cargo_failure_leaves_existing_output(tmp_path: Path):
     assert record["status"] == "cargo-failed"
 
 
+def test_external_input_change_resets_target_dir(tmp_path: Path):
+    artifact = tmp_path / "artifacts" / "app"
+    destination = tmp_path / "out" / "app"
+    external = tmp_path / "linker.ld"
+    external.write_text("v1", encoding="utf-8")
+    env = _setup(tmp_path, [str(artifact)])
+    command = [
+        "python3",
+        str(ADAPTER),
+        "--cargo",
+        str(tmp_path / "fake-cargo"),
+        "--workdir",
+        str(tmp_path),
+        "--target-dir",
+        str(tmp_path / "cargo-target"),
+        "--trace-log",
+        str(tmp_path / "trace.jsonl"),
+        "--export",
+        f"app={destination}",
+        "--env",
+        f"FAKE_CARGO_COUNT={env['FAKE_CARGO_COUNT']}",
+        "--env",
+        f"FAKE_CARGO_ARTIFACTS={env['FAKE_CARGO_ARTIFACTS']}",
+        "--env",
+        f"FAKE_CARGO_CONTENT={env['FAKE_CARGO_CONTENT']}",
+        "--env",
+        f"FAKE_CARGO_FAIL={env.get('FAKE_CARGO_FAIL', '0')}",
+        "--input-file",
+        str(external),
+        "--cargo-arg=build",
+        "--cargo-arg=--locked",
+    ]
+    first = subprocess.run(command, capture_output=True, text=True)
+    assert first.returncode == 0, first.stderr
+    marker = tmp_path / "cargo-target" / "marker"
+    marker.write_text("old", encoding="utf-8")
+    second = subprocess.run(command, capture_output=True, text=True)
+    assert second.returncode == 0, second.stderr
+    assert marker.exists()
+    external.write_text("v2", encoding="utf-8")
+    third = subprocess.run(command, capture_output=True, text=True)
+    assert third.returncode == 0, third.stderr
+    assert not marker.exists()
+    records = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
+    assert records[0]["external_input_reset"] is False
+    assert records[1]["external_input_reset"] is False
+    assert records[2]["external_input_reset"] is True
+
+
 def test_missing_artifact_is_rejected_without_replacing_output(tmp_path: Path):
     artifact = tmp_path / "artifacts" / "other"
     destination = tmp_path / "out" / "app"
@@ -150,3 +199,51 @@ def test_missing_artifact_is_rejected_without_replacing_output(tmp_path: Path):
     assert result.returncode == 1
     assert "requested executable 'app'" in result.stderr
     assert destination.read_bytes() == b"old"
+
+
+def test_export_preparation_failure_cleans_temporary_files(tmp_path: Path):
+    artifact = tmp_path / "artifacts" / "app"
+    destination = tmp_path / "out" / "app"
+    destination.parent.mkdir(parents=True)
+    destination.write_bytes(b"old")
+    env = _setup(
+        tmp_path,
+        [str(artifact), str(tmp_path / "artifacts" / "app2")],
+    )
+    # A later export destination whose parent is a file fails during preparation.
+    blocker = tmp_path / "blocked-parent"
+    blocker.write_text("not a directory", encoding="utf-8")
+    bad_destination = blocker / "nested" / "second"
+    result = subprocess.run(
+        [
+            "python3",
+            str(ADAPTER),
+            "--cargo",
+            str(tmp_path / "fake-cargo"),
+            "--workdir",
+            str(tmp_path),
+            "--target-dir",
+            str(tmp_path / "cargo-target"),
+            "--trace-log",
+            str(tmp_path / "trace.jsonl"),
+            "--export",
+            f"app={destination}",
+            "--export",
+            f"app2={bad_destination}",
+            "--env",
+            f"FAKE_CARGO_COUNT={env['FAKE_CARGO_COUNT']}",
+            "--env",
+            f"FAKE_CARGO_ARTIFACTS={env['FAKE_CARGO_ARTIFACTS']}",
+            "--env",
+            f"FAKE_CARGO_CONTENT={env['FAKE_CARGO_CONTENT']}",
+            "--env",
+            f"FAKE_CARGO_FAIL={env.get('FAKE_CARGO_FAIL', '0')}",
+            "--cargo-arg=build",
+            "--cargo-arg=--locked",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert destination.read_bytes() == b"old"
+    assert not list((tmp_path / "out").glob(".*.tmp.*"))
