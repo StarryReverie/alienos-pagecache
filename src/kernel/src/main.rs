@@ -134,6 +134,7 @@ fn normal_main(hart_id: usize) {
         }
         mem::init_memory_system(0, false);
         arch::allow_access_user_memory();
+        platform::mark_cpu_online(arch::hart_id());
         trap::init_trap_subsystem();
         println!("hart {} start...", arch::hart_id());
     }

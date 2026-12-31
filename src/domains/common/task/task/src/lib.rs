@@ -20,7 +20,8 @@ use core::ops::Range;
 
 use basic::{println, AlienError, AlienResult};
 use interface::{
-    define_unwind_for_TaskDomain, Basic, DomainType, InodeID, TaskDomain, TmpHeapInfo,
+    define_unwind_for_TaskDomain, Basic, DomainType, InodeID, MapTicket, RevokeAck, TaskDomain,
+    TmpHeapInfo,
 };
 use memory_addr::VirtAddr;
 use shared_heap::{DBox, DVec};
@@ -265,8 +266,11 @@ impl TaskDomain for TaskDomainImpl {
     fn do_mprotect(&self, addr: usize, len: usize, prot: u32) -> AlienResult<isize> {
         syscall::mmap::do_mprotect(addr, len, prot)
     }
-    fn do_load_page_fault(&self, addr: usize) -> AlienResult<()> {
+    fn do_load_page_fault(&self, addr: usize, _write: bool) -> AlienResult<()> {
         syscall::mmap::do_load_page_fault(addr)
+    }
+    fn task_revoke_mappings(&self, _tickets: DVec<MapTicket>) -> AlienResult<DVec<RevokeAck>> {
+        Err(AlienError::ENOSYS)
     }
     fn do_futex(
         &self,

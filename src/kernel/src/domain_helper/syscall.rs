@@ -238,17 +238,29 @@ impl CoreFunction for DomainSyscall {
             }
 
             Some(DomainType::VfsDomain(vfs)) => {
+                static VFS_REPLACE: spin::Lazy<crate::sync::SleepMutex<()>> =
+                    spin::Lazy::new(|| crate::sync::SleepMutex::new(()));
+                let _guard = VFS_REPLACE.lock();
+                vfs.vfs_prepare_replace()?;
                 let old_domain_id = vfs.domain_id();
-                let (id, new_domain, loader) = crate::domain_loader::creator::create_domain(
+                let (id, new_domain, loader) = match crate::domain_loader::creator::create_domain(
                     ty,
                     new_domain_name,
                     None,
                     Some(old_domain_id),
-                )
-                .ok_or(AlienError::EINVAL)?;
+                ) {
+                    Some(created) => created,
+                    None => {
+                        let _ = vfs.vfs_cancel_replace();
+                        return Err(AlienError::EINVAL);
+                    }
+                };
                 let vfs_proxy = vfs.downcast_arc::<VfsDomainProxy>().unwrap();
                 let domain_info = DomainFileInfo::from(loader.domain_file_info());
-                vfs_proxy.replace(new_domain, loader)?;
+                if let Err(error) = vfs_proxy.replace(new_domain, loader) {
+                    let _ = vfs_proxy.vfs_cancel_replace();
+                    return Err(error);
+                }
                 println!(
                     "Try to replace vfs domain {} with {} ok",
                     old_domain_name, new_domain_name
@@ -310,6 +322,19 @@ impl CoreFunction for DomainSyscall {
     }
     fn vaddr_to_paddr_in_kernel(&self, vaddr: usize) -> AlienResult<usize> {
         mem::query_kernel_space(vaddr).ok_or(AlienError::EINVAL)
+    }
+    fn sys_fence_all_harts(&self) -> AlienResult<()> {
+        arch::sfence_vma_all();
+        let mask = platform::online_mask() & !(1usize << arch::hart_id());
+        if mask == 0 {
+            return Ok(());
+        }
+        let ret = platform::remote_sfence_vma(mask, 0, 0, 0);
+        if ret.error != 0 {
+            Err(AlienError::EIO)
+        } else {
+            Ok(())
+        }
     }
 
     fn task_op(&self, op: TaskOperation) -> corelib::AlienResult<OperationResult> {

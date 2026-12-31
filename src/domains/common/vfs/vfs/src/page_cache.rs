@@ -11,11 +11,16 @@ use alloc::{sync::Arc, vec::Vec};
 use basic::{
     config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker, AlienResult,
 };
+use interface::DomainType;
 use bookkeeping::{
     Admission, Admit, CacheStats, CompleteSuccess, FileIdentity, Lookup, PageCache, PageKey,
     PageToken, WaitOutcome, WaitTicket,
 };
 use hooks::TraceState;
+use interface::{
+    MapAcquireOutcome, MapRequest, MapTicket, MappedFrame, RevokeAck, TaskDomain, REVOKE_OK,
+    REVOKE_PENDING_FENCE,
+};
 use shared_heap::DVec;
 use spin::Lazy;
 use vfscore::{inode::VfsInode, utils::VfsNodeType};
@@ -29,12 +34,15 @@ const CAPACITY: usize = 256;
 enum AdmissionPolicy {
     Enabled,
     SuspendedAfterNamespaceChange,
+    Replacing,
 }
 
 struct ReadCache {
     pages: PageCache,
     mutations: usize,
     admission: AdmissionPolicy,
+    saved_admission: Option<AdmissionPolicy>,
+    replace_prepared: bool,
     hooks: hooks::Hooks,
 }
 
@@ -62,6 +70,11 @@ impl ReadCache {
         self.hooks.bump_epoch();
         self.pages.invalidate_all()
     }
+
+    fn begin_mutation_locked(&mut self) {
+        self.mutations += 1;
+        self.hooks.bump_epoch();
+    }
 }
 
 static CACHE: Lazy<Mutex<ReadCache>> = Lazy::new(|| {
@@ -69,6 +82,8 @@ static CACHE: Lazy<Mutex<ReadCache>> = Lazy::new(|| {
         pages: PageCache::new(CAPACITY),
         mutations: 0,
         admission: AdmissionPolicy::Enabled,
+        saved_admission: None,
+        replace_prepared: false,
         hooks: hooks::Hooks::new(),
     })
 });
@@ -157,25 +172,276 @@ impl Drop for Mutation {
     }
 }
 
-pub fn namespace_mutation() -> Mutation {
-    let dropped = CACHE.lock().begin_namespace_mutation();
-    drop(dropped);
-    Mutation
+fn task_domain() -> Option<Arc<dyn TaskDomain>> {
+    match basic::get_domain("task") {
+        Some(DomainType::TaskDomain(task)) => Some(task),
+        _ => None,
+    }
 }
 
-pub fn mutate(inode: &Arc<dyn VfsInode>, offset: u64, end: u64) -> Option<Mutation> {
-    let shim = fat_inode(inode)?;
-    let file = identity(&shim, inode.as_ref());
+const REVOKE_BATCH_SIZE: usize = 32;
+
+fn revoke_tickets(tickets: &[MapTicket]) -> AlienResult<()> {
+    if tickets.is_empty() {
+        return Ok(());
+    }
+    let task = task_domain().ok_or(LinuxErrno::EIO)?;
+    for chunk in tickets.chunks(REVOKE_BATCH_SIZE) {
+        let Some(batch) = DVec::try_from_slice(chunk) else {
+            return Err(LinuxErrno::ENOMEM);
+        };
+        let acks: DVec<RevokeAck> = task.task_revoke_mappings(batch)?;
+        for ack in acks.iter() {
+            if ack.status == REVOKE_PENDING_FENCE {
+                return Err(LinuxErrno::EIO);
+            }
+        }
+    }
+    let _ = REVOKE_OK;
+    Ok(())
+}
+
+fn finish_revokes(generations: &[u64]) -> Vec<Arc<bookkeeping::CachedPage>> {
+    let mut pages = Vec::new();
+    let mut state = CACHE.lock();
+    for generation in generations {
+        if let Some(page) = state.pages.finish_revoke_generation(*generation) {
+            pages.push(page);
+        }
+    }
+    pages
+}
+
+pub fn namespace_mutation() -> AlienResult<Mutation> {
+    let generations = {
+        let mut state = CACHE.lock();
+        state.admission = AdmissionPolicy::SuspendedAfterNamespaceChange;
+        state.begin_mutation_locked();
+        state.pages.all_generations()
+    };
+    let tickets = {
+        let state = CACHE.lock();
+        state.pages.tickets_for_generations(&generations)
+    };
+    if revoke_tickets(&tickets).is_err() {
+        for generation in &generations {
+            CACHE.lock().pages.quarantine_generation(*generation);
+        }
+        CACHE.lock().mutations -= 1;
+        return Err(LinuxErrno::EIO);
+    }
     let dropped = {
         let mut state = CACHE.lock();
-        state.begin_mutation();
-        match file {
-            Some((file, size)) => state.invalidate_range(file, size, offset, end),
-            None => state.pages.invalidate_all(),
+        let dropped = state.pages.invalidate_all();
+        let mut pages = dropped;
+        for generation in &generations {
+            if let Some(page) = state.pages.finish_revoke_generation(*generation) {
+                pages.push(page);
+            }
         }
+        pages
     };
     drop(dropped);
-    Some(Mutation)
+    Ok(Mutation)
+}
+
+pub fn mutate(inode: &Arc<dyn VfsInode>, offset: u64, end: u64) -> AlienResult<Option<Mutation>> {
+    let Some(shim) = fat_inode(inode) else {
+        return Ok(None);
+    };
+    let file = identity(&shim, inode.as_ref());
+    let generations = {
+        let mut state = CACHE.lock();
+        state.begin_mutation_locked();
+        match file {
+            Some((file, size)) => {
+                let first = offset.min(size) / PAGE_SIZE as u64;
+                let last = end / PAGE_SIZE as u64;
+                state
+                    .pages
+                    .generations_in_range(PageKey::new(file, first), PageKey::new(file, last))
+            }
+            None => state.pages.all_generations(),
+        }
+    };
+    let tickets = {
+        let state = CACHE.lock();
+        state.pages.tickets_for_generations(&generations)
+    };
+    if let Err(error) = revoke_tickets(&tickets) {
+        for generation in &generations {
+            CACHE.lock().pages.quarantine_generation(*generation);
+        }
+        CACHE.lock().mutations -= 1;
+        return Err(error);
+    }
+    {
+        let mut state = CACHE.lock();
+        let dropped = match file {
+            Some((file, size)) => state.invalidate_range(file, size, offset, end),
+            None => state.pages.invalidate_all(),
+        };
+        // Keep dropped pages alive only until lock release; finish revoked entries.
+        let mut pages = dropped;
+        for generation in &generations {
+            if let Some(page) = state.pages.finish_revoke_generation(*generation) {
+                pages.push(page);
+            }
+        }
+        drop(state);
+        drop(pages);
+    }
+    Ok(Some(Mutation))
+}
+
+pub fn map_release(ticket: MapTicket) -> AlienResult<()> {
+    let instance = shared_heap::domain_id();
+    let page = {
+        let mut state = CACHE.lock();
+        state.pages.release_mapping(ticket, instance)
+    };
+    drop(page);
+    Ok(())
+}
+
+pub fn prepare_replace() -> AlienResult<()> {
+    let mut state = CACHE.lock();
+    if state.replace_prepared {
+        return Err(LinuxErrno::EBUSY);
+    }
+    if !state.pages.is_empty() || state.mutations != 0 || state.admission == AdmissionPolicy::Replacing {
+        return Err(LinuxErrno::EBUSY);
+    }
+    state.saved_admission = Some(state.admission);
+    state.admission = AdmissionPolicy::Replacing;
+    state.replace_prepared = true;
+    Ok(())
+}
+
+pub fn cancel_replace() -> AlienResult<()> {
+    let mut state = CACHE.lock();
+    if !state.replace_prepared {
+        return Ok(());
+    }
+    state.admission = state.saved_admission.take().unwrap_or(AdmissionPolicy::Enabled);
+    state.replace_prepared = false;
+    Ok(())
+}
+
+pub fn map_acquire(
+    inode: &Arc<dyn VfsInode>,
+    offset: u64,
+    req: MapRequest,
+) -> AlienResult<MapAcquireOutcome> {
+    if offset % PAGE_SIZE as u64 != 0 {
+        return Err(LinuxErrno::EINVAL);
+    }
+    let instance = shared_heap::domain_id();
+    let mut trace = TraceState::new();
+    loop {
+        let Some(shim) = fat_inode(inode) else {
+            return Ok(MapAcquireOutcome::Fallback);
+        };
+        if inode.inode_type() != VfsNodeType::File {
+            return Ok(MapAcquireOutcome::Fallback);
+        }
+        let Some((file, size)) = identity(&shim, inode.as_ref()) else {
+            return Ok(MapAcquireOutcome::Fallback);
+        };
+        if offset >= size {
+            return Err(LinuxErrno::EFAULT);
+        }
+        let key = PageKey::new(file, offset / PAGE_SIZE as u64);
+        enum Step {
+            Wait,
+            Fallback,
+            Busy,
+            Load(Admission, hooks::FillPlan),
+            Mapped(MappedFrame),
+            Error(LinuxErrno),
+        }
+        let step = {
+            let mut state = CACHE.lock();
+            match state.admission {
+                AdmissionPolicy::Replacing => Step::Busy,
+                AdmissionPolicy::SuspendedAfterNamespaceChange => Step::Fallback,
+                AdmissionPolicy::Enabled => {
+                    if state.mutations != 0 || state.uncertain_identity(&key) {
+                        if state.mutations != 0 {
+                            Step::Wait
+                        } else {
+                            Step::Fallback
+                        }
+                    } else if let Some(mapped) = state.pages.lookup_for_map(key, req, instance) {
+                        Step::Mapped(mapped)
+                    } else if state.pages.has_loading_key(key) || state.pages.has_ready_key(key) {
+                        Step::Wait
+                    } else {
+                        state.pages.record_miss();
+                        match state.pages.admit(key) {
+                            Admit::Reserved(admission) => {
+                                let plan = state.begin_fill(&key);
+                                Step::Load(admission, plan)
+                            }
+                            Admit::GenerationExhausted => Step::Error(LinuxErrno::ENOMEM),
+                            Admit::Full => {
+                                if let Some((generation, tickets)) =
+                                    state.pages.begin_revoke_mapped_victim()
+                                {
+                                    drop(state);
+                                    if let Err(error) = revoke_tickets(&tickets) {
+                                        CACHE
+                                            .lock()
+                                            .pages
+                                            .quarantine_generation(generation);
+                                        return Err(error);
+                                    }
+                                    let pages = finish_revokes(&[generation]);
+                                    drop(pages);
+                                    continue;
+                                }
+                                Step::Wait
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        match step {
+            Step::Mapped(mapped) => {
+                trace.on_hit(key);
+                return Ok(MapAcquireOutcome::Frame(mapped));
+            }
+            Step::Fallback => return Ok(MapAcquireOutcome::Fallback),
+            Step::Busy => return Err(LinuxErrno::EBUSY),
+            Step::Wait => {
+                basic::yield_now()?;
+            }
+            Step::Error(error) => return Err(error),
+            Step::Load(admission, plan) => {
+                let outcome = load_page(
+                    inode,
+                    key,
+                    offset,
+                    admission,
+                    plan,
+                    shim.fs_domain().domain_id(),
+                    Some((req, instance)),
+                );
+                match outcome {
+                    LoadOutcome::Mapped(mapped) => {
+                        trace.on_fill(key);
+                        return Ok(MapAcquireOutcome::Frame(mapped));
+                    }
+                    LoadOutcome::Published(token) => drop(token),
+                    LoadOutcome::Rejected | LoadOutcome::Retry => {
+                        basic::yield_now()?;
+                    }
+                    LoadOutcome::Error(error) => return Err(error),
+                }
+            }
+        }
+    }
 }
 
 fn read_backend(
@@ -212,6 +478,7 @@ fn fail_load(key: PageKey, generation: u64) {
 
 enum LoadOutcome {
     Published(PageToken),
+    Mapped(MappedFrame),
     Rejected,
     Retry,
     Error(LinuxErrno),
@@ -224,6 +491,7 @@ fn load_page(
     mut admission: Admission,
     plan: hooks::FillPlan,
     fs_domain_id: u64,
+    map_req: Option<(MapRequest, u64)>,
 ) -> LoadOutcome {
     if let Some(discard) = admission.discard.take() {
         drop(discard);
@@ -273,6 +541,22 @@ fn load_page(
         fail_load(key, generation);
         return LoadOutcome::Error(LinuxErrno::EIO);
     }
+    let expected = match inode.get_attr() {
+        Ok(attr) if attr.st_size > page_offset => {
+            core::cmp::min((attr.st_size - page_offset) as usize, PAGE_SIZE)
+        }
+        Ok(_) => 0,
+        Err(error) => {
+            drop(frame);
+            fail_load(key, generation);
+            return LoadOutcome::Error(error.into());
+        }
+    };
+    if valid < expected {
+        drop(frame);
+        fail_load(key, generation);
+        return LoadOutcome::Error(LinuxErrno::EIO);
+    }
     let frame_bytes = frame.as_mut_slice_with::<u8>(0);
     frame_bytes[..valid].copy_from_slice(&buf.as_slice()[..valid]);
     frame_bytes[valid..].fill(0);
@@ -293,7 +577,26 @@ fn load_page(
     wake_tasks(&completion.wake);
     hooks::note_wake_sent(&key);
     let outcome = match completion.result {
-        CompleteSuccess::Published(token) => LoadOutcome::Published(token),
+        CompleteSuccess::Published(token) => {
+            if let Some((req, instance)) = map_req {
+                let mapped = {
+                    let mut state = CACHE.lock();
+                    state.pages.add_ticket_for_page(key, &token.page, req, instance)
+                };
+                match mapped {
+                    Some(mapped) => {
+                        drop(token);
+                        LoadOutcome::Mapped(mapped)
+                    }
+                    None => {
+                        drop(token);
+                        LoadOutcome::Retry
+                    }
+                }
+            } else {
+                LoadOutcome::Published(token)
+            }
+        }
         CompleteSuccess::Invalidated(frame) => {
             drop(frame);
             LoadOutcome::Rejected
@@ -439,6 +742,7 @@ pub fn read(
                     admission,
                     plan,
                     shim.fs_domain().domain_id(),
+                    None,
                 );
                 match outcome {
                     LoadOutcome::Published(token) => {
@@ -450,6 +754,7 @@ pub fn read(
                             break;
                         }
                     }
+                    LoadOutcome::Mapped(_) => {}
                     LoadOutcome::Rejected => {
                         trace.on_reject(key);
                     }

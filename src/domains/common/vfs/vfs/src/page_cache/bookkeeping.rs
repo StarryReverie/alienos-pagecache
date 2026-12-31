@@ -8,6 +8,7 @@ use alloc::{
 };
 
 use basic::{config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker};
+use interface::{MapRequest, MapTicket};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FileIdentity {
@@ -190,6 +191,9 @@ pub(crate) struct PageCache {
     loading: BTreeMap<u64, LoadingSlot>,
     retired: BTreeMap<u64, RetiredEntry>,
     victims: BTreeSet<(u64, PageKey)>,
+    mapped_victims: BTreeSet<(u64, PageKey)>,
+    pub(crate) tickets: BTreeMap<u64, BTreeSet<MapTicket>>,
+    pub(crate) quarantined: BTreeSet<u64>,
     ready: usize,
     pinned: usize,
     failed: u64,
@@ -209,6 +213,9 @@ impl PageCache {
             loading: BTreeMap::new(),
             retired: BTreeMap::new(),
             victims: BTreeSet::new(),
+            mapped_victims: BTreeSet::new(),
+            tickets: BTreeMap::new(),
+            quarantined: BTreeSet::new(),
             ready: 0,
             pinned: 0,
             failed: 0,
@@ -255,6 +262,7 @@ impl PageCache {
             self.pinned += 1;
             if let Some(seq) = entry.seq.take() {
                 self.victims.remove(&(seq, key));
+                self.mapped_victims.remove(&(seq, key));
             }
         }
         entry.pins += 1;
@@ -356,7 +364,15 @@ impl PageCache {
                     if entry.pins == 0 {
                         self.pinned -= 1;
                         entry.seq = Some(seq);
-                        self.victims.insert((seq, key));
+                        let has_tickets = self
+                            .tickets
+                            .get(&generation)
+                            .map_or(false, |set| !set.is_empty());
+                        if has_tickets {
+                            self.mapped_victims.insert((seq, key));
+                        } else {
+                            self.victims.insert((seq, key));
+                        }
                     }
                 }
                 return None;
@@ -368,8 +384,14 @@ impl PageCache {
                     entry.pins -= 1;
                     if entry.pins == 0 {
                         self.pinned -= 1;
-                        let removed = self.retired.remove(&generation);
-                        return removed.map(|entry| entry.page);
+                        let has_tickets = self
+                            .tickets
+                            .get(&generation)
+                            .map_or(false, |set| !set.is_empty());
+                        if !has_tickets {
+                            let removed = self.retired.remove(&generation);
+                            return removed.map(|entry| entry.page);
+                        }
                     }
                 }
             }
@@ -472,6 +494,7 @@ impl PageCache {
             self.invalidations = self.invalidations.saturating_add(1);
             if let Some(seq) = entry.seq {
                 self.victims.remove(&(seq, key));
+                self.mapped_victims.remove(&(seq, key));
             }
             if entry.page.is_none() {
                 if let Some(slot) = self.loading.get_mut(&entry.generation) {
@@ -481,7 +504,11 @@ impl PageCache {
             }
             self.ready -= 1;
             let page = entry.page.expect("ready entry has page");
-            if entry.pins == 0 {
+            let has_tickets = self
+                .tickets
+                .get(&entry.generation)
+                .map_or(false, |set| !set.is_empty());
+            if entry.pins == 0 && !has_tickets {
                 dropped.push(page);
             } else {
                 self.retired.insert(
@@ -494,6 +521,249 @@ impl PageCache {
             }
         }
         dropped
+    }
+
+    pub fn has_loading_key(&self, key: PageKey) -> bool {
+        self.entries
+            .get(&key)
+            .map_or(false, |entry| entry.page.is_none())
+    }
+
+    pub fn has_ready_key(&self, key: PageKey) -> bool {
+        self.entries
+            .get(&key)
+            .map_or(false, |entry| entry.page.is_some())
+    }
+
+    pub fn lookup_for_map(
+        &mut self,
+        key: PageKey,
+        req: MapRequest,
+        vfs_instance: u64,
+    ) -> Option<interface::MappedFrame> {
+        let entry = self.entries.get_mut(&key)?;
+        let page = entry.page.as_ref()?.clone();
+        let generation = entry.generation;
+        if self.quarantined.contains(&generation) {
+            return None;
+        }
+        let ticket = MapTicket {
+            space_id: req.space_id,
+            vaddr: req.vaddr,
+            attempt: req.attempt,
+            vfs_instance,
+            generation,
+        };
+        let inserted = self
+            .tickets
+            .entry(generation)
+            .or_default()
+            .insert(ticket);
+        if !inserted {
+            return None;
+        }
+        if entry.pins == 0 {
+            if let Some(seq) = entry.seq {
+                self.victims.remove(&(seq, key));
+                self.mapped_victims.insert((seq, key));
+            }
+        }
+        self.hits = self.hits.saturating_add(1);
+        Some(interface::MappedFrame {
+            ticket,
+            pa: page.info.pa as u64,
+            valid_len: page.valid_len as u64,
+        })
+    }
+
+    pub fn add_ticket_for_page(
+        &mut self,
+        key: PageKey,
+        page: &Arc<CachedPage>,
+        req: MapRequest,
+        vfs_instance: u64,
+    ) -> Option<interface::MappedFrame> {
+        let entry = self.entries.get(&key)?;
+        if entry.page.is_none()
+            || entry.generation != page.info.generation
+            || !Arc::ptr_eq(entry.page.as_ref()?, page)
+        {
+            return None;
+        }
+        let generation = entry.generation;
+        if self.quarantined.contains(&generation) {
+            return None;
+        }
+        let ticket = MapTicket {
+            space_id: req.space_id,
+            vaddr: req.vaddr,
+            attempt: req.attempt,
+            vfs_instance,
+            generation,
+        };
+        let inserted = self
+            .tickets
+            .entry(generation)
+            .or_default()
+            .insert(ticket);
+        if !inserted {
+            return None;
+        }
+        if entry.pins == 0 {
+            if let Some(seq) = entry.seq {
+                self.victims.remove(&(seq, key));
+                self.mapped_victims.insert((seq, key));
+            }
+        }
+        Some(interface::MappedFrame {
+            ticket,
+            pa: page.info.pa as u64,
+            valid_len: page.valid_len as u64,
+        })
+    }
+
+    pub fn release_mapping(
+        &mut self,
+        ticket: MapTicket,
+        vfs_instance: u64,
+    ) -> Option<Arc<CachedPage>> {
+        if ticket.vfs_instance != vfs_instance {
+            return None;
+        }
+        let generation = ticket.generation;
+        let Some(set) = self.tickets.get_mut(&generation) else {
+            return None;
+        };
+        if !set.remove(&ticket) {
+            return None;
+        }
+        let empty = set.is_empty();
+        if empty {
+            self.tickets.remove(&generation);
+        }
+        if let Some(entry_key) = self
+            .entries
+            .iter()
+            .find(|(_, entry)| entry.generation == generation && entry.page.is_some())
+            .map(|(key, _)| *key)
+        {
+            if empty {
+                if let Some(entry) = self.entries.get_mut(&entry_key) {
+                    if entry.pins == 0 {
+                        if let Some(seq) = entry.seq {
+                            self.mapped_victims.remove(&(seq, entry_key));
+                            self.victims.insert((seq, entry_key));
+                        }
+                    }
+                }
+            }
+            return None;
+        }
+        if let Some(retired) = self.retired.get(&generation) {
+            if empty && retired.pins == 0 {
+                return self.retired.remove(&generation).map(|entry| entry.page);
+            }
+        }
+        None
+    }
+
+    pub fn begin_revoke_mapped_victim(&mut self) -> Option<(u64, Vec<MapTicket>)> {
+        let (seq, key) = self.mapped_victims.pop_first()?;
+        let Some(entry) = self.entries.remove(&key) else {
+            return None;
+        };
+        if entry.page.is_none() || entry.pins != 0 || entry.seq != Some(seq) {
+            self.entries.insert(key, entry);
+            return None;
+        }
+        let generation = entry.generation;
+        let page = entry.page.expect("ready entry has page");
+        let tickets: Vec<MapTicket> = self
+            .tickets
+            .get(&generation)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default();
+        if tickets.is_empty() {
+            self.entries.insert(
+                key,
+                LiveEntry {
+                    generation,
+                    page: Some(page),
+                    pins: 0,
+                    seq: Some(seq),
+                },
+            );
+            self.mapped_victims.insert((seq, key));
+            return None;
+        }
+        self.ready -= 1;
+        self.evictions = self.evictions.saturating_add(1);
+        self.retired.insert(
+            generation,
+            RetiredEntry {
+                page,
+                pins: 0,
+            },
+        );
+        Some((generation, tickets))
+    }
+
+    pub fn finish_revoke_generation(&mut self, generation: u64) -> Option<Arc<CachedPage>> {
+        self.tickets.remove(&generation);
+        self.quarantined.remove(&generation);
+        if let Some(retired) = self.retired.get(&generation) {
+            if retired.pins == 0 {
+                return self.retired.remove(&generation).map(|entry| entry.page);
+            }
+        }
+        None
+    }
+
+    pub fn quarantine_generation(&mut self, generation: u64) {
+        self.quarantined.insert(generation);
+    }
+
+    pub fn generations_in_range(&self, first: PageKey, last: PageKey) -> Vec<u64> {
+        self.entries
+            .range(first..=last)
+            .filter_map(|(_, entry)| entry.page.as_ref().map(|_| entry.generation))
+            .collect()
+    }
+
+    pub fn tickets_for_generations(&self, generations: &[u64]) -> Vec<MapTicket> {
+        let mut tickets = Vec::new();
+        for generation in generations {
+            if let Some(set) = self.tickets.get(generation) {
+                tickets.extend(set.iter().copied());
+            }
+        }
+        tickets
+    }
+
+    pub fn all_generations(&self) -> Vec<u64> {
+        self.entries
+            .values()
+            .filter_map(|entry| entry.page.as_ref().map(|_| entry.generation))
+            .collect()
+    }
+
+    pub fn all_tickets(&self) -> Vec<MapTicket> {
+        self.tickets
+            .values()
+            .flat_map(|set| set.iter().copied())
+            .collect()
+    }
+
+    pub fn is_quarantined_empty(&self) -> bool {
+        self.quarantined.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+            && self.loading.is_empty()
+            && self.retired.is_empty()
+            && self.tickets.is_empty()
+            && self.quarantined.is_empty()
     }
 
     pub fn invalidate_file(

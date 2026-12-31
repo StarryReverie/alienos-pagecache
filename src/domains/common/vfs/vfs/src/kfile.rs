@@ -193,7 +193,7 @@ impl File for KernelFile {
         let end = offset
             .checked_add(buf.len() as u64 - 1)
             .ok_or(LinuxErrno::EINVAL)?;
-        let _mutation = crate::page_cache::mutate(&inode, offset, end);
+        let _mutation = crate::page_cache::mutate(&inode, offset, end)?;
         let write = inode.write_at(offset, buf)?;
         Ok(write)
     }
@@ -296,7 +296,7 @@ impl File for KernelFile {
             return Err(LinuxErrno::EINVAL);
         }
         let dt = self.dentry();
-        let _mutation = crate::page_cache::mutate(&dt.inode()?, len, u64::MAX);
+        let _mutation = crate::page_cache::mutate(&dt.inode()?, len, u64::MAX)?;
         VfsPath::new(system_root_fs(), dt)
             .truncate(len)
             .map_err(Into::into)
