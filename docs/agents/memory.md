@@ -4,7 +4,9 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-None. The [frame-backed VFS page cache](records/2026-12-31-frame-backed-page-cache/goal.md) stage is [closed (partial)](records/2026-12-31-frame-backed-page-cache/summary.md) and remains on its local stage branch; it replaced heap page payloads with VFS-owned physical frames, added generation-scoped pins/retired lifetime, bounded frame accounting, incremental statistics, and a corrected kernel wait/wakeup primitive. File mappings, capacity waiting, and fixed/active cache pools remain deferred; asynchronous parked-waiter cancellation is recorded as unverified.
+The [parallel Cargo builds](records/2026-12-31-parallel-cargo-build/goal.md) stage is active with a defined [design](records/2026-12-31-parallel-cargo-build/design.md). It consolidates the kernel/domain ecosystem into the existing `src/Cargo.toml` workspace, preserves original manifests/locks as in-repo `.bak` files, groups domain Cargo invocations by configuration, and removes global adapter serialization while keeping per-target-directory synchronization. The six excluded host GUI workspaces remain separate.
+
+The previous [frame-backed VFS page cache](records/2026-12-31-frame-backed-page-cache/goal.md) stage is [closed (partial)](records/2026-12-31-frame-backed-page-cache/summary.md) and merged into `main`; asynchronous parked-waiter cancellation and task-id reuse remain follow-up.
 
 The previous [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) and merged into `main` with K3 hardware execution unverified; the stage branch and earlier merged branches were removed. The earlier [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main`.
 
