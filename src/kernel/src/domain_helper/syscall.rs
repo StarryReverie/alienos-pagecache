@@ -117,8 +117,21 @@ impl CoreFunction for DomainSyscall {
         mem::pressure_latched()
     }
 
+    fn sys_pressure_wait_external(&self) -> corelib::AlienResult<bool> {
+        crate::memory_pressure::wait_external()
+    }
+
+    fn sys_pressure_clear_external_waiter(&self) -> corelib::AlienResult<()> {
+        crate::memory_pressure::clear_external_waiter()
+    }
+
+    fn sys_pressure_wake_external_waiters(&self) {
+        crate::memory_pressure::wake_external_waiters();
+    }
+
     fn sys_pressure_no_progress(&self) {
         mem::clear_pressure_latch();
+        crate::memory_pressure::wake_external_waiters();
     }
 
     fn sys_notify_reclaim_eligible(&self) {

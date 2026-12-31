@@ -160,7 +160,7 @@ pub fn do_mmap(
             mmap.alloc(len)
         }
     };
-    {
+    let region_version = {
         let mut mmap = task_space(&task).mmap.lock();
         let region = MMapRegion::new(
             range.start,
@@ -172,24 +172,55 @@ pub fn do_mmap(
             offset,
         );
         mmap.add_region(region);
-    }
+        mmap.get_region(range.start).map(|region| region.version)
+    };
     if is_file {
         return Ok(range.start as isize);
     }
     let map_flags = from_prot(prot);
     let mut phy_frames = vec![];
+    let mut allocation_failed = false;
     for _ in 0..len / FRAME_SIZE {
-        let Some(mut frame) = FrameTracker::try_new(1) else {
-            return Err(AlienError::ENOMEM);
+        let Some(mut frame) = FrameTracker::try_new_wait(1) else {
+            allocation_failed = true;
+            break;
         };
         frame.clear();
         phy_frames.push(Box::new(FrameTrackerWrapper(frame)) as Box<dyn PhysPage>);
     }
+    if allocation_failed {
+        let mut mmap = task_space(&task).mmap.lock();
+        let same_region = mmap.get_region(range.start).map_or(false, |region| {
+            region.start == range.start
+                && region.version == region_version.unwrap_or(u64::MAX)
+                && region.fd.is_none()
+        });
+        if same_region {
+            mmap.remove_region(range.start);
+        }
+        drop(mmap);
+        return Err(AlienError::ENOMEM);
+    }
     let area = VmArea::new(range.clone(), map_flags, phy_frames);
-    task.address_space
+    let mut mmap = task_space(&task).mmap.lock();
+    let same_region = mmap.get_region(range.start).map_or(false, |region| {
+        region.start == range.start
+            && region.version == region_version.unwrap_or(u64::MAX)
+            && region.fd.is_none()
+    });
+    if !same_region {
+        drop(mmap);
+        return Err(AlienError::EAGAIN);
+    }
+    let mapped = task
+        .address_space
         .vm
         .lock()
-        .map(VmAreaType::VmArea(area)).map_err(|_| AlienError::ENOMEM)?;
+        .map(VmAreaType::VmArea(area));
+    if mapped.is_err() {
+        mmap.remove_region(range.start);
+        return Err(AlienError::ENOMEM);
+    }
     Ok(range.start as isize)
 }
 

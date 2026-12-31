@@ -23,11 +23,12 @@ pub use corelib::{
     add_one_task, backtrace, blk_crash_trick, checkout_shared_data, clear_vector_state, constants,
     create_domain, current_cpu, current_tid, exit_now, frame_allocator_stats, get_domain,
     get_task_affinity, get_task_priority, is_task_exit, kernel_satp, notify_reclaim_eligible,
-    pressure_latched, pressure_no_progress, pressure_wake_sequence, register_domain,
-    register_pressure_worker, reload_domain, remove_task, fence_all_harts, set_frame_watermarks,
-    set_task_affinity, set_task_priority, trap_from_user, trap_to_user, update_domain,
-    vaddr_to_paddr_in_kernel, wait_now, wake_up_wait_task, write_console, yield_now, AlienError,
-    AlienResult, CoreFunction, FrameAllocatorStats,
+    pressure_latched, pressure_no_progress, pressure_wait_external,
+    pressure_clear_external_waiter, pressure_wake_external_waiters, pressure_wake_sequence,
+    register_domain, register_pressure_worker, reload_domain, remove_task, fence_all_harts,
+    set_frame_watermarks, set_task_affinity, set_task_priority, trap_from_user, trap_to_user,
+    update_domain, vaddr_to_paddr_in_kernel, wait_now, wake_up_wait_task, write_console,
+    yield_now, AlienError, AlienResult, CoreFunction, FrameAllocatorStats,
 };
 pub use domain_main::domain_main;
 use ksync::Mutex;

@@ -128,6 +128,27 @@ fn active_pressure(low: usize, high: usize, pages: usize) -> io::Result<()> {
     Ok(())
 }
 
+fn pressure_exhaust(pages: usize) -> io::Result<()> {
+    println!("MEMORY_EXHAUST_CHECK_BEGIN");
+    let _before = memstats()?;
+    let len = pages * PAGE_SIZE;
+    let addr = unsafe { mmap(core::ptr::null_mut(), len, 3, 0x22, -1, 0) };
+    if addr as usize == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    for page in 0..pages {
+        unsafe {
+            core::ptr::write_volatile(addr.add(page * PAGE_SIZE), page as u8);
+        }
+    }
+    let _after = memstats()?;
+    if unsafe { munmap(addr, len) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    println!("MEMORY_EXHAUST_OK");
+    Ok(())
+}
+
 fn mapped_byte(page: usize, offset: usize) -> u8 {
     (((page * PAGE_SIZE + offset) * 29) % 251) as u8
 }
@@ -337,6 +358,10 @@ fn main() -> io::Result<()> {
             let aliases = env::args().nth(2).unwrap().parse().unwrap();
             let anon_pages = env::args().nth(3).unwrap().parse().unwrap();
             mapped_alias_pressure(aliases, anon_pages)
+        }
+        Some("pressure-exhaust") => {
+            let pages = env::args().nth(2).unwrap().parse().unwrap();
+            pressure_exhaust(pages)
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "usage: memory")),
     }

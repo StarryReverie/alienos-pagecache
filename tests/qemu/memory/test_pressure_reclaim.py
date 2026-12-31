@@ -96,3 +96,36 @@ def test_mapped_alias_reclaimed_in_bounded_batches(qemu):
     )
     assert cache_after["quarantined"] == cache_before["quarantined"]
     assert cache_after["mapped_ready"] == 0
+
+
+@pytest.mark.image("qemu-trace-lowmem-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_anonymous_allocation_waits_for_reclaimed_frames(qemu):
+    run_memory(qemu, "warm-active", "MEMORY_WARM_ACTIVE_OK", timeout=60.0)
+    console = run_memory(qemu, "stats", "MEMORY_STATS_OK")
+    region = console.split("MEMORY_STATS_BEGIN", 1)[1]
+    stats = memory_stats(region)
+    cache = cache_stats(region)
+    assert stats
+    assert cache
+    initial = stats[0]
+    active = cache[0]["active_ready"]
+    assert active > 32
+    pages = initial["free"] + max(active // 2, 16)
+    console = run_memory(
+        qemu,
+        f"pressure-exhaust {pages}",
+        "MEMORY_EXHAUST_OK",
+        timeout=120.0,
+    )
+    region = console.split("MEMORY_EXHAUST_CHECK_BEGIN", 1)[1]
+    snapshots = memory_stats(region)
+    cache_snapshots = cache_stats(region)
+    assert len(snapshots) >= 2
+    assert len(cache_snapshots) >= 2
+    before, after = snapshots[:2]
+    cache_before, cache_after = cache_snapshots[:2]
+    assert after["pressure_events"] > before["pressure_events"]
+    assert cache_after["active_pressure_releases"] > cache_before["active_pressure_releases"]
+    assert cache_after["pressure_releases"] > cache_before["pressure_releases"]

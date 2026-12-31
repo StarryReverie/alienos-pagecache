@@ -33,6 +33,7 @@ fn kthread_pressure_worker() {
             let max_frames = core::cmp::min(stats.high - stats.free, 32).max(1);
             match crate::vfs_shim::reclaim_batch(max_frames) {
                 Ok(result) if result.freed > 0 => {
+                    basic::pressure_wake_external_waiters();
                     let _ = basic::yield_now();
                 }
                 Ok(result) if result.reason == interface::RECLAIM_TEMPORARILY_PINNED => {

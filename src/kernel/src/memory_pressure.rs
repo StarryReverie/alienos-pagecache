@@ -1,4 +1,7 @@
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use basic::sync::Mutex;
 
 use crate::{
     error::{AlienError, AlienResult},
@@ -7,6 +10,8 @@ use crate::{
 
 static WORKER_TID: AtomicUsize = AtomicUsize::new(usize::MAX);
 static LAST_WAKE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static EXTERNAL_WAITERS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static HAS_EXTERNAL_WAITERS: AtomicBool = AtomicBool::new(false);
 
 fn worker_tid() -> AlienResult<usize> {
     current_task()
@@ -39,12 +44,49 @@ pub fn unregister_worker() -> AlienResult<()> {
         .map_err(|_| AlienError::EINVAL)
 }
 
+pub fn wait_external() -> AlienResult<bool> {
+    let tid = worker_tid()?;
+    let mut waiters = EXTERNAL_WAITERS.lock();
+    if !waiters.contains(&tid) {
+        waiters.push(tid);
+    }
+    let should_wait = mem::pressure_latched() && mem::frame_allocator_stats().free == 0;
+    if !should_wait {
+        waiters.retain(|entry| *entry != tid);
+    }
+    HAS_EXTERNAL_WAITERS.store(!waiters.is_empty(), Ordering::Release);
+    Ok(should_wait)
+}
+
+pub fn clear_external_waiter() -> AlienResult<()> {
+    let tid = worker_tid()?;
+    let mut waiters = EXTERNAL_WAITERS.lock();
+    waiters.retain(|entry| *entry != tid);
+    HAS_EXTERNAL_WAITERS.store(!waiters.is_empty(), Ordering::Release);
+    Ok(())
+}
+
+pub fn wake_external_waiters() {
+    let waiters = {
+        let mut guard = EXTERNAL_WAITERS.lock();
+        let waiters = core::mem::take(&mut *guard);
+        HAS_EXTERNAL_WAITERS.store(false, Ordering::Release);
+        waiters
+    };
+    for tid in waiters {
+        let _ = wake_up_wait_task(tid);
+    }
+}
+
 pub fn pump() {
+    let sequence = mem::pressure_wake_sequence();
     if !mem::pressure_latched() {
-        LAST_WAKE_SEQUENCE.store(mem::pressure_wake_sequence(), Ordering::Release);
+        LAST_WAKE_SEQUENCE.store(sequence, Ordering::Release);
+        if HAS_EXTERNAL_WAITERS.load(Ordering::Acquire) {
+            wake_external_waiters();
+        }
         return;
     }
-    let sequence = mem::pressure_wake_sequence();
     let old = LAST_WAKE_SEQUENCE.load(Ordering::Acquire);
     if old == sequence {
         return;

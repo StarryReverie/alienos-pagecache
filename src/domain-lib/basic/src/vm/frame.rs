@@ -55,6 +55,37 @@ impl FrameTracker {
         }
     }
 
+    pub fn try_new_wait(page_count: usize) -> Option<Self> {
+        const MAX_RECLAIM_ROUNDS: usize = 4096;
+        if page_count != 1 {
+            return Self::try_new(page_count);
+        }
+        let mut rounds = 0usize;
+        loop {
+            if let Some(frame) = Self::try_new(1) {
+                return Some(frame);
+            }
+            if !corelib::pressure_latched() {
+                return None;
+            }
+            match corelib::pressure_wait_external() {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(_) => return None,
+            }
+            if rounds >= MAX_RECLAIM_ROUNDS {
+                let _ = corelib::pressure_clear_external_waiter();
+                return None;
+            }
+            if corelib::wait_now().is_err() {
+                let _ = corelib::pressure_clear_external_waiter();
+                return None;
+            }
+            let _ = corelib::pressure_clear_external_waiter();
+            rounds += 1;
+        }
+    }
+
     /// Allocate `page_count` pages and return a `FrameTracker` pointing to the start of the allocated memory.
     pub fn new(page_count: usize) -> Self {
         Self::try_new(page_count).expect("frame allocation failed")

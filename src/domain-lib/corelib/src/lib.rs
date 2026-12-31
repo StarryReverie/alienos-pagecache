@@ -112,6 +112,9 @@ pub trait CoreFunction: Send + Sync {
     fn sys_pressure_register_worker(&self) -> AlienResult<()>;
     fn sys_pressure_wake_sequence(&self) -> u64;
     fn sys_pressure_latched(&self) -> bool;
+    fn sys_pressure_wait_external(&self) -> AlienResult<bool>;
+    fn sys_pressure_clear_external_waiter(&self) -> AlienResult<()>;
+    fn sys_pressure_wake_external_waiters(&self);
     fn sys_pressure_no_progress(&self);
     fn sys_notify_reclaim_eligible(&self);
     fn sys_write_console(&self, s: &str);
@@ -219,6 +222,18 @@ mod core_impl {
 
     pub fn pressure_latched() -> bool {
         CORE_FUNC.get_must().sys_pressure_latched()
+    }
+
+    pub fn pressure_wait_external() -> AlienResult<bool> {
+        CORE_FUNC.get_must().sys_pressure_wait_external()
+    }
+
+    pub fn pressure_clear_external_waiter() -> AlienResult<()> {
+        CORE_FUNC.get_must().sys_pressure_clear_external_waiter()
+    }
+
+    pub fn pressure_wake_external_waiters() {
+        CORE_FUNC.get_must().sys_pressure_wake_external_waiters();
     }
 
     pub fn pressure_no_progress() {
