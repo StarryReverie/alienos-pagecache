@@ -39,13 +39,13 @@ Ready -> Retired (references remain) -> last release -> frame released
 - A missing page that is admitted reserves a frame and a `Loading` entry before starting file I/O. The reserved frame is charged immediately, so completion never needs more capacity.
 - An invalidation removes the live entry from the keyed index first. A `Loading` entry is detached by generation and marked invalidated; its loader may still be writing the frame, so only the loader discards that frame after I/O returns. The key is free for a new lookup with a new generation and its own frame.
 - A `Ready` page with no references releases its frame directly. One with references moves to the retired table keyed by generation or `(PageKey, generation)`. The table also retains enough identity to process a final generation-matched release and to report the retired count.
-- A failed load releases its frame, removes the live entry, and completes waiting requests with the error. No `Failed` entry remains in the keyed map; a later lookup can reserve and retry immediately.
+- A failed load releases its frame, removes the live entry, and wakes waiting requests to retry against the now-absent page; the failing loader itself returns the error. No `Failed` entry remains in the keyed map; a later lookup can reserve and retry immediately.
 
 ### Single-flight and waiter results
 
 - The keyed index contains at most one entry for a `(PageKey, page_index)`. If it is `Loading`, a new reader registers a waiter under the cache lock, releases the lock, and waits through the corrected kernel primitive.
-- Each waiter entry records the load generation it joined. A completion under the cache lock publishes `Ready` on success, records the failure error on failure, or records "retry" when the load was invalidated. The loader collects wakeups and performs them after dropping the cache lock.
-- A successful waiter receives a reserved page reference to the published generation, so the page cannot be evicted between publication and waiter scheduling. The waiter consumes that reference for its copy or drops it when canceled. Failure and invalidation complete waiters without a live page reference.
+- Each waiter entry records the load generation it joined. A completion under the cache lock publishes `Ready` on success, or records a "retry" result on failure or invalidation. The loader collects wakeups and performs them after dropping the cache lock; the failing loader returns the error to its own caller while waiters retry as a new access.
+- A successful waiter receives a reserved page reference to the published generation, so the page cannot be evicted between publication and waiter scheduling. The waiter consumes that reference for its copy; dropping an unclaimed waiter ticket drops its reserved token and releases the pin. Failure and invalidation complete waiters with a retry result and no live page reference.
 - Waiters never poll. The kernel wait primitive supplies a pending-wakeup slot per waiting task.
 
 ### Kernel wait/wakeup primitive
@@ -57,8 +57,8 @@ The corrected state transition keeps wait state and pending wake state under the
 - Wakeup for a task that is not yet parked records one pending wakeup. It does not enqueue the task while it is still running.
 - The waiting task atomically checks and consumes pending wakeup under the lock; if present, it returns without sleeping. Otherwise it becomes parked and switches out.
 - Re-enqueue happens once from a parked state, never while the task is still executing on a hart.
-- Task exit/cancellation clears pending wakeups and removes wait registrations. A wakeup for a terminal or reused task identity cannot dispatch an unrelated task.
-- The VFS waiter registration happens before the cache lock is released, so a loader can always find and complete the waiter. Wakeup may happen before the waiter calls into the kernel; the pending state covers that window.
+- Task termination removes wait registrations and pending wakeups; task-domain removal clears the registry entry so wakeups for a removed task are ignored. Wait state is keyed by task id; distinguishing reused task ids with an explicit generation remains follow-up work.
+- The VFS waiter registration happens before the cache lock is released, so a loader can always find and complete the waiter. Wakeup may happen before the waiter calls into the kernel; the pending state covers that window, and a `page-cache-trace` hook scenario makes a loader wake the waiter before its kernel wait call.
 
 ### Cache indexes, eviction, and capacity
 
@@ -73,7 +73,7 @@ The corrected state transition keeps wait state and pending wake state under the
 1. Resolve file identity and page position. Uncached file types or uncertain identities use the existing backend read.
 2. Under the cache lock, check mutation guards/admission and look up the page. Hit returns a generation-scoped pin; loading registers a waiter; absent checks capacity and either reserves a loading frame or reports not admitted.
 3. Outside the lock, a selected loader reads the page through the filesystem's full-page backend path into a temporary `DVec`. The temporary buffer is bounded by the number of in-flight loader slots and is not retained by the cache. The loader copies valid bytes into the reserved frame through `kva` and zeroes the remaining bytes. The page records its valid length so EOF/tail copying never exposes uninitialized frame bytes.
-4. Under the cache lock, the loader completes only if its loading generation is still current and the mutation/admission epoch still permits publication. A successful completion publishes `Ready`, inserts the victim index entry, and assigns references to waiters. A stale or invalidated result discards the frame. Any failure completes waiters with the error.
+4. Under the cache lock, the loader completes only if its loading generation is still current and the mutation/admission epoch still permits publication. A successful completion publishes `Ready`, inserts the victim index entry, and assigns reserved references to waiters. A stale or invalidated result discards the frame and wakes waiters to retry. A backend or allocation failure discards the frame, removes the loading slot, wakes waiters to retry, and returns the error to the failing loader.
 5. A pinned reader copies from `kva` outside the lock, releases its pin by generation, and continues with the next page. If a later page fails after bytes were copied, the read returns the copied byte count. A loader's or admitted page's frame is never copied into a resident heap page.
 
 ### Mutation and namespace policy
@@ -101,11 +101,12 @@ All counters are updated while holding the cache lock and snapshotted without sc
 
 ## Failure paths and constraints
 
-- Frame allocation failure returns `ENOMEM`; the reservation is removed and any waiters are completed or the read returns its prior copied-byte short-read rule. No `panic`/`unwrap` handles recoverable frame or I/O failure.
-- Backend I/O failure, short/failed fill results exceeding page size, and stale/invalidated completions drop the reserved frame outside the cache lock, remove metadata, and wake waiters with the appropriate error or retry result.
+- Frame allocation failure returns `ENOMEM`; the reservation is removed, waiters are woken to retry, and the read returns its prior copied-byte short-read rule. No `panic`/`unwrap` handles recoverable frame or I/O failure. The trace `frame` hook exercises the `FrameTracker::try_new` failure branch without allocating a frame.
+- Backend I/O failure, short/failed fill results exceeding page size, and stale/invalidated completions drop the reserved frame outside the cache lock, remove metadata, and wake waiters to retry.
 - Invalidation and eviction detach entries under the lock and release frames after unlocking, avoiding page-cache lock versus kernel allocator lock nesting.
 - Lock discipline: the cache lock protects only in-memory bookkeeping/state. No file I/O, scheduler wait/wakeup, task-domain call, or frame deallocation occurs while it is held. Waking waiters is done from a collected list after unlock.
-- Retired/loading metadata and waiter entries are bounded by the fixed frame budget, active waiter task set, and live tasks. Cancellation through task exit or error paths drops tokens and removes waiters; leaked pins/retired frames are observable through incremental counts and tested by pressure cycles.
+- Retired/loading metadata and waiter entries are bounded by the fixed frame budget, active waiter task set, and live tasks. Wait tickets own reserved page tokens whose drop releases pins through `PageToken`; error and task-termination paths remove wait registrations. Leaked pins/retired frames are observable through incremental counts and tested by pressure, retired, capacity, and stats cycles.
+- Asynchronous task cancellation/kill is not available in the current kernel, so termination of a task while parked in a page-cache waiter cannot be constructed through a guest syscall. The cleanup code paths exist and are exercised structurally, but this scenario remains unverified end-to-end (recorded in the stage summary).
 - The cache keeps existing conservative behavior for uncertain identity, non-FAT files, special files, and namespace changes. This stage does not claim general VFS identity or namespace replacement correctness.
 
 ## Verification plan
@@ -115,11 +116,11 @@ Follow the [testing rule](../../rules/testing.md). Build with Meson and use the 
 Checks:
 
 - Existing page-cache suite: basic reads, offset semantics, reuse, mutation, large read, pressure, I/O/alloc/waiter failure, mutation race, namespace coherence, uncertain identity; plus storage, SMP 1/2/4/8, hello, and optional llama2 checks. Trace fill/hit counts confirm resident hits avoid backend reads and `read()` uses cached frames.
-- New frame/capacity checks through guest scenarios and trace snapshots: repeated large-file reads keep resident frame count at or below capacity; retired/loading/pinned counts return to zero after readers finish; an injected allocation failure returns an error and later reads succeed; a full cache with no evictable page serves a miss without spinning and without exceeding capacity.
-- New invalidation/lifetime checks using existing deterministic pause hooks: invalidate while loading discards the stale result and retries with a new generation; invalidate a pinned ready page and ensure the old generation frame remains charged until release, then `retired` returns to zero; a stale release does not affect a new page.
-- Waiting checks: a paused fill wakes a sleeping waiter exactly once; a wakeup completed before the waiter reaches kernel wait is retained; a waiter canceled/exited while loading is cleaned up. Run the concurrency and waiter checks at SMP 1, 2, 4, and 8 harts.
-- Complexity checks: read and verify page fill/eviction pattern for a file larger than cache capacity stays bounded without scanning; invalidate a narrow range and observe only affected pages invalidated. Statistics snapshot must be taken without a backend read or full page scan.
-- Build behavior: `meson compile` for the affected QEMU images and pytest collection/build checks per `tests/README.md`. K3 board execution remains hardware-dependent and is not claimed unless a board run is available.
+- New frame/capacity checks through guest scenarios and trace snapshots: `capacity` resets the trace-build cache budget to one page, pins that page through a paused hit, and reads another file through the backend without waiting or evicting; `stats` verifies incremental ready/loading/retired/pinned/resident counts and exact narrow invalidation count; `fail_alloc` checks both the injected fill error and the `frame` hook on the `FrameTracker::try_new` failure branch.
+- New invalidation/lifetime checks using existing deterministic pause hooks: `mutation` race invalidates while loading, rejects the stale result, and refills; `retired` invalidates a pinned ready page, verifies the old token still returns the old generation while fresh reads see updated data, and checks pinned/retired counters return to zero after release. Generation matching prevents stale releases from touching newer pages by key/generation/pointer identity review.
+- Waiting checks: `concurrent_fill` covers sleep after a paused fill; `wake_before_wait` uses the `beforewait` hook so the loader completes and wakes the task before the waiter calls kernel wait, then verifies that wait consumes the pending wake; `fail_waiter` verifies retry after loader failure. `waiter_smp` runs the concurrent check on trace images for SMP 1, 4, and 8 alongside SMP 2. Task cancellation/exit while parked remains unverified because the kernel has no asynchronous kill path.
+- Complexity checks: `large_read` reads a file larger than the 256-page budget; `stats` verifies a write invalidates exactly one affected page; `stats()` computes its snapshot from maintained counters and map lengths without traversing entries. BTreeMap/BTreeSet index operations provide `O(log N)` lookup, eviction, and `O(log N + K)` range invalidation by construction.
+- Build/test behavior: final results are recorded in [summary.md](summary.md). K3 board execution remains hardware-dependent and is not claimed because no board was available.
 
 Host unit tests for VFS remain unavailable because the domain dependency chain includes RISC-V assembly; acceptance uses RISC-V guest integration scenarios as in the previous stage.
 
@@ -127,3 +128,4 @@ Host unit tests for VFS remain unavailable because the domain dependency chain i
 
 - 2026-12-31: Initial design opened with frame-backed pages, fallible `pa`/`kva` allocation, generation-scoped pins/retired pages, bounded capacity, incremental stats, and corrected kernel wait/wakeup. Reason: prepare page-cache pages for later PTE mapping without losing read correctness or lifetime safety.
 - 2026-12-31: Capacity waiting and fixed/active page-pool separation were explicitly deferred; on capacity exhaustion with no evictable page the read bypasses admission instead of waiting. Reason: avoid introducing a long-lived capacity policy before mapped-page reclaim exists. Impact: no capacity wait state in this stage; future mapping stage will partition fixed and active pages and define reclaim/failure behavior.
+- 2026-12-31: Final closeout aligned waiter failure semantics with the implementation and preserved `fail_waiter` behavior (waiters retry, failing loader returns the error), recorded trace hooks for `retired`, `stats`, `capacity`, `frame`, and `beforewait`, and noted asynchronous waiter cancellation and reused task ids as unverified follow-up. Reason: design must match final code and verification must only claim exercised behavior.
