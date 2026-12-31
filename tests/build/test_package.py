@@ -117,6 +117,9 @@ def test_manifest_lists_qemu_targets(tmp_path: Path):
             "--qemu-harts",
             "1,2,4,8,12",
             "--have-models",
+            "--k3-harts",
+            "1,2,8,16,32",
+            "--k3-nvme",
         ],
         capture_output=True,
         text=True,
@@ -130,3 +133,11 @@ def test_manifest_lists_qemu_targets(tmp_path: Path):
     assert manifest["qemu"]["qemu-trace-smp-2"]["initramfs"] == "qemu_initramfs_trace.cpio.gz"
     assert manifest["qemu"]["qemu-crash-smp-2"]["initramfs"] == "qemu_initramfs_crash.cpio.gz"
     assert manifest["qemu"]["qemu-models-smp-2"]["disk"] == "qemu_disk_models.img"
+    assert manifest["k3"]["k3-diag-smp-32"]["kernel"] == "k3_kernel_diag_smp_32"
+    assert manifest["k3"]["k3-diag-smp-32"]["initramfs"] == "k3_initramfs_diag.cpio.gz"
+    assert manifest["k3"]["k3-shell-smp-16"]["image"] == "k3_fit_shell_smp_16.itb"
+    assert (
+        manifest["k3"]["k3-shell-write-smp-2"]["initramfs"]
+        == "k3_initramfs_shell_write.cpio.gz"
+    )
+    assert manifest["k3"]["k3-shell-nvme-smp-2"]["nvme"] == "k3_nvme.img"

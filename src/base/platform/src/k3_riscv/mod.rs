@@ -8,7 +8,7 @@ use spin::Once;
 use crate::PlatformInfo;
 
 #[cfg(feature = "k3-initrd")]
-static INITRD: &[u8] = include_bytes!("../../../../build/k3-initramfs.cpio.gz");
+include!(concat!(env!("OUT_DIR"), "/k3_initrd.rs"));
 
 pub static DTB: Once<usize> = Once::new();
 
