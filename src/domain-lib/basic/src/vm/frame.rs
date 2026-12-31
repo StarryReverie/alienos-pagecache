@@ -22,19 +22,26 @@ impl DerefMut for FrameTracker {
 }
 
 impl FrameTracker {
-    /// Allocate `page_count` pages and return a `FrameTracker` pointing to the start of the allocated memory.
-    pub fn new(page_count: usize) -> Self {
-        let ptr = corelib::alloc_raw_pages(page_count, domain_id()) as usize;
-        Self(BasicFrame {
-            ptr,
+    /// Allocate `page_count` pages and return a fallible frame tracker.
+    pub fn try_new(page_count: usize) -> Option<Self> {
+        let frame = corelib::try_alloc_raw_frame(page_count, domain_id())?;
+        Some(Self(BasicFrame {
+            paddr: frame.paddr,
+            kaddr: frame.kaddr,
             page_count,
             dealloc: true,
-        })
+        }))
+    }
+
+    /// Allocate `page_count` pages and return a `FrameTracker` pointing to the start of the allocated memory.
+    pub fn new(page_count: usize) -> Self {
+        Self::try_new(page_count).expect("frame allocation failed")
     }
     pub fn create_trampoline() -> Self {
         let trampoline_phy_addr = corelib::trampoline_addr();
         Self(BasicFrame {
-            ptr: trampoline_phy_addr,
+            paddr: trampoline_phy_addr,
+            kaddr: trampoline_phy_addr,
             page_count: 1,
             dealloc: false,
         })
@@ -43,7 +50,8 @@ impl FrameTracker {
         assert_eq!(r.start % FRAME_SIZE, 0);
         assert_eq!(r.end % FRAME_SIZE, 0);
         Self(BasicFrame {
-            ptr: r.start,
+            paddr: r.start,
+            kaddr: r.start,
             page_count: (r.end - r.start) / FRAME_SIZE,
             dealloc: false,
         })
@@ -53,7 +61,14 @@ impl FrameTracker {
 impl Drop for FrameTracker {
     fn drop(&mut self) {
         if self.dealloc {
-            corelib::free_raw_pages(self.ptr as *mut u8, self.page_count, domain_id());
+            corelib::free_raw_frame(
+                corelib::RawFrame {
+                    paddr: self.paddr,
+                    kaddr: self.kaddr,
+                },
+                self.page_count,
+                domain_id(),
+            );
         }
     }
 }

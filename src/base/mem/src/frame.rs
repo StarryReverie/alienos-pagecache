@@ -33,14 +33,23 @@ pub fn init_frame_allocator(start: usize, end: usize) {
 }
 
 #[no_mangle]
-pub fn alloc_frames(num: usize) -> *mut u8 {
+pub fn try_alloc_frames(num: usize) -> Option<*mut u8> {
     assert_eq!(num.next_power_of_two(), num);
-    let start_page = FRAME_ALLOCATOR
-        .lock()
-        .alloc_pages(num, FRAME_SIZE)
-        .unwrap_or_else(|_| panic!("alloc {} frame failed", num));
+    let start_page = FRAME_ALLOCATOR.lock().alloc_pages(num, FRAME_SIZE).ok()?;
     let start_addr = start_page << FRAME_BITS;
-    start_addr as *mut u8
+    Some(start_addr as *mut u8)
+}
+
+#[no_mangle]
+pub fn alloc_frames(num: usize) -> *mut u8 {
+    try_alloc_frames(num).unwrap_or_else(|| panic!("alloc {} frame failed", num))
+}
+
+/// Convert a physical frame address to the kernel direct-map address.
+/// The current RISC-V memory layout maps RAM at its physical address, but
+/// callers receive the two addresses separately instead of assuming identity.
+pub fn phys_to_kern_virt(phys_addr: usize) -> usize {
+    phys_addr
 }
 
 #[no_mangle]
