@@ -2,9 +2,11 @@
 
 The integration tests use `tests/<platform>/<category>/test_<behavior>.py`.
 Image targets describe build configuration (`qemu-smp-4`, `qemu-trace-smp-2`,
-`k3-shell-smp-16`); trace aliases exist for each configured QEMU hart count and
-reuse the corresponding kernel artifact and trace initramfs. pytest node names
-and files describe behavior.
+`qemu-trace-lowmem-smp-2`, `k3-shell-smp-16`); trace aliases exist for each
+configured QEMU hart count and reuse the corresponding kernel artifact and
+trace initramfs. The manifest also records each QEMU target's `memory_mb`;
+`qemu-trace-lowmem-smp-2` uses a 256 MB profile for pressure testing. pytest
+node names and files describe behavior.
 
 ## Cargo workspace
 

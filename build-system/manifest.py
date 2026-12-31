@@ -24,6 +24,7 @@ def main() -> int:
         manifest["qemu"][f"qemu-smp-{harts}"] = {
             "platform": "qemu",
             "smp": harts,
+            "memory_mb": 2048,
             "kernel": f"qemu_kernel_smp_{harts}",
             "initramfs": "qemu_initramfs_normal.cpio.gz",
             "disk": "qemu_disk_base.img",
@@ -31,13 +32,24 @@ def main() -> int:
         manifest["qemu"][f"qemu-trace-smp-{harts}"] = {
             "platform": "qemu",
             "smp": harts,
+            "memory_mb": 2048,
             "kernel": f"qemu_kernel_smp_{harts}",
+            "initramfs": "qemu_initramfs_trace.cpio.gz",
+            "disk": "qemu_disk_base.img",
+        }
+    if 2 in qemu_harts:
+        manifest["qemu"]["qemu-trace-lowmem-smp-2"] = {
+            "platform": "qemu",
+            "smp": 2,
+            "memory_mb": 256,
+            "kernel": "qemu_kernel_smp_2",
             "initramfs": "qemu_initramfs_trace.cpio.gz",
             "disk": "qemu_disk_base.img",
         }
     manifest["qemu"]["qemu-crash-smp-2"] = {
         "platform": "qemu",
         "smp": 2,
+        "memory_mb": 2048,
         "kernel": "qemu_kernel_smp_2",
         "initramfs": "qemu_initramfs_crash.cpio.gz",
         "disk": "qemu_disk_base.img",
@@ -46,6 +58,7 @@ def main() -> int:
         manifest["qemu"]["qemu-models-smp-2"] = {
             "platform": "qemu",
             "smp": 2,
+            "memory_mb": 2048,
             "kernel": "qemu_kernel_smp_2",
             "initramfs": "qemu_initramfs_normal.cpio.gz",
             "disk": "qemu_disk_models.img",

@@ -800,6 +800,14 @@ foreach hart : qemu_harts
   )
 endforeach
 alias_target(
+  'qemu-trace-lowmem-smp-2',
+  [
+    cargo_targets['qemu_kernel_smp_2'],
+    initramfs_targets['qemu_initramfs_trace'],
+    fat_targets['qemu_disk_base'],
+  ],
+)
+alias_target(
   'qemu-crash-smp-2',
   [
     cargo_targets['qemu_kernel_smp_2'],

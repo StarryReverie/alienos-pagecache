@@ -45,7 +45,7 @@ def qemu(request, image_build, pytestconfig, tmp_path):
         "-bios",
         "default",
         "-m",
-        "2048M",
+        f"{int(built.info.get('memory_mb', 2048))}M",
         "-smp",
         str(int(built.info["smp"])),
         "-nographic",
