@@ -42,9 +42,12 @@ fn main() -> io::Result<()> {
         Some("mmap-protect") => run_mmap_protect(),
         Some("mmap-mutation") => run_mmap_mutation(),
         Some("mmap-pressure") => run_mmap_pressure(),
+        Some("mmap-waiter") => run_mmap_waiter(),
+        Some("mmap-smp-alias") => run_mmap_smp_alias(),
+        Some("mmap-failure") => run_mmap_failure(),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "usage: page-cache <basic|offset|reuse|mutation|large|concurrent|pressure|fail-io|fail-alloc|failure|beforewait|mutate|namespace|identity|retired|stats|capacity|mmap-basic|mmap-lifecycle|mmap-sharing|mmap-partial|mmap-bounds|mmap-protect|mmap-mutation|mmap-pressure>",
+            "usage: page-cache <basic|offset|reuse|mutation|large|concurrent|pressure|fail-io|fail-alloc|failure|beforewait|mutate|namespace|identity|retired|stats|capacity|mmap-basic|mmap-lifecycle|mmap-sharing|mmap-partial|mmap-bounds|mmap-protect|mmap-mutation|mmap-pressure|mmap-waiter|mmap-smp-alias|mmap-failure>",
         )),
     }
 }

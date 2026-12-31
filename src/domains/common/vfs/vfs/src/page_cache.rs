@@ -6,7 +6,7 @@
 mod bookkeeping;
 mod hooks;
 
-use alloc::{sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use basic::{
     config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker, AlienResult,
@@ -43,6 +43,8 @@ struct ReadCache {
     admission: AdmissionPolicy,
     saved_admission: Option<AdmissionPolicy>,
     replace_prepared: bool,
+    map_waiters: VecDeque<u64>,
+    next_map_waiter: u64,
     hooks: hooks::Hooks,
 }
 
@@ -84,6 +86,8 @@ static CACHE: Lazy<Mutex<ReadCache>> = Lazy::new(|| {
         admission: AdmissionPolicy::Enabled,
         saved_admission: None,
         replace_prepared: false,
+        map_waiters: VecDeque::new(),
+        next_map_waiter: 1,
         hooks: hooks::Hooks::new(),
     })
 });
@@ -305,16 +309,24 @@ pub fn map_release(ticket: MapTicket) -> AlienResult<()> {
 }
 
 pub fn prepare_replace() -> AlienResult<()> {
-    let mut state = CACHE.lock();
-    if state.replace_prepared {
-        return Err(LinuxErrno::EBUSY);
-    }
-    if !state.pages.is_empty() || state.mutations != 0 || state.admission == AdmissionPolicy::Replacing {
-        return Err(LinuxErrno::EBUSY);
-    }
-    state.saved_admission = Some(state.admission);
-    state.admission = AdmissionPolicy::Replacing;
-    state.replace_prepared = true;
+    let dropped = {
+        let mut state = CACHE.lock();
+        if state.replace_prepared {
+            return Err(LinuxErrno::EBUSY);
+        }
+        if !state.pages.can_replace()
+            || state.mutations != 0
+            || !state.map_waiters.is_empty()
+            || state.admission == AdmissionPolicy::Replacing
+        {
+            return Err(LinuxErrno::EBUSY);
+        }
+        state.saved_admission = Some(state.admission);
+        state.admission = AdmissionPolicy::Replacing;
+        state.replace_prepared = true;
+        state.pages.invalidate_all()
+    };
+    drop(dropped);
     Ok(())
 }
 
@@ -328,6 +340,33 @@ pub fn cancel_replace() -> AlienResult<()> {
     Ok(())
 }
 
+struct MapWaiterGuard {
+    id: Option<u64>,
+}
+
+impl MapWaiterGuard {
+    fn new() -> Self {
+        Self { id: None }
+    }
+
+    fn enqueue(&mut self, state: &mut ReadCache) {
+        if self.id.is_none() {
+            let id = state.next_map_waiter;
+            state.next_map_waiter = state.next_map_waiter.wrapping_add(1);
+            state.map_waiters.push_back(id);
+            self.id = Some(id);
+        }
+    }
+}
+
+impl Drop for MapWaiterGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id {
+            CACHE.lock().map_waiters.retain(|waiter| *waiter != id);
+        }
+    }
+}
+
 pub fn map_acquire(
     inode: &Arc<dyn VfsInode>,
     offset: u64,
@@ -338,6 +377,7 @@ pub fn map_acquire(
     }
     let instance = shared_heap::domain_id();
     let mut trace = TraceState::new();
+    let mut waiter = MapWaiterGuard::new();
     loop {
         let Some(shim) = fat_inode(inode) else {
             return Ok(MapAcquireOutcome::Fallback);
@@ -368,6 +408,7 @@ pub fn map_acquire(
                 AdmissionPolicy::Enabled => {
                     if state.mutations != 0 || state.uncertain_identity(&key) {
                         if state.mutations != 0 {
+                            waiter.enqueue(&mut state);
                             Step::Wait
                         } else {
                             Step::Fallback
@@ -375,6 +416,11 @@ pub fn map_acquire(
                     } else if let Some(mapped) = state.pages.lookup_for_map(key, req, instance) {
                         Step::Mapped(mapped)
                     } else if state.pages.has_loading_key(key) || state.pages.has_ready_key(key) {
+                        Step::Wait
+                    } else if !state.map_waiters.is_empty()
+                        && state.map_waiters.front() != waiter.id.as_ref()
+                    {
+                        waiter.enqueue(&mut state);
                         Step::Wait
                     } else {
                         state.pages.record_miss();
@@ -400,6 +446,7 @@ pub fn map_acquire(
                                     drop(pages);
                                     continue;
                                 }
+                                waiter.enqueue(&mut state);
                                 Step::Wait
                             }
                         }

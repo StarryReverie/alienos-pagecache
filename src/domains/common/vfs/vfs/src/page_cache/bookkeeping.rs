@@ -194,6 +194,7 @@ pub(crate) struct PageCache {
     mapped_victims: BTreeSet<(u64, PageKey)>,
     pub(crate) tickets: BTreeMap<u64, BTreeSet<MapTicket>>,
     pub(crate) quarantined: BTreeSet<u64>,
+    revoking: BTreeSet<u64>,
     ready: usize,
     pinned: usize,
     failed: u64,
@@ -216,6 +217,7 @@ impl PageCache {
             mapped_victims: BTreeSet::new(),
             tickets: BTreeMap::new(),
             quarantined: BTreeSet::new(),
+            revoking: BTreeSet::new(),
             ready: 0,
             pinned: 0,
             failed: 0,
@@ -705,12 +707,14 @@ impl PageCache {
                 pins: 0,
             },
         );
+        self.revoking.insert(generation);
         Some((generation, tickets))
     }
 
     pub fn finish_revoke_generation(&mut self, generation: u64) -> Option<Arc<CachedPage>> {
         self.tickets.remove(&generation);
         self.quarantined.remove(&generation);
+        self.revoking.remove(&generation);
         if let Some(retired) = self.retired.get(&generation) {
             if retired.pins == 0 {
                 return self.retired.remove(&generation).map(|entry| entry.page);
@@ -758,12 +762,22 @@ impl PageCache {
         self.quarantined.is_empty()
     }
 
+    pub fn can_replace(&self) -> bool {
+        self.loading.is_empty()
+            && self.retired.is_empty()
+            && self.tickets.is_empty()
+            && self.quarantined.is_empty()
+            && self.revoking.is_empty()
+            && self.pinned == 0
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
             && self.loading.is_empty()
             && self.retired.is_empty()
             && self.tickets.is_empty()
             && self.quarantined.is_empty()
+            && self.revoking.is_empty()
     }
 
     pub fn invalidate_file(
