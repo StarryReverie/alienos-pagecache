@@ -97,6 +97,15 @@ pub(crate) struct CacheStats {
     pub misses: u64,
     pub evictions: u64,
     pub invalidations: u64,
+    pub active_quota: usize,
+    pub active_slots: usize,
+    pub active_loading: usize,
+    pub mapped_loading: usize,
+    pub active_ready: usize,
+    pub mapped_ready: usize,
+    pub allocated_loading: usize,
+    pub quarantined: usize,
+    pub active_evictions: u64,
 }
 
 pub(crate) enum WaitOutcome {
@@ -130,11 +139,18 @@ impl WaitTicket {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageClass {
+    Active,
+    Mapped,
+}
+
 struct LiveEntry {
     generation: u64,
     page: Option<Arc<CachedPage>>,
     pins: usize,
     seq: Option<u64>,
+    class: PageClass,
 }
 
 struct RetiredEntry {
@@ -146,6 +162,9 @@ struct LoadingSlot {
     key: PageKey,
     waiters: Vec<Arc<WaitTicket>>,
     invalidated: bool,
+    class: PageClass,
+    reservation_active: bool,
+    frame_charged: bool,
 }
 
 pub(crate) enum Lookup {
@@ -156,6 +175,7 @@ pub(crate) enum Lookup {
 
 pub(crate) struct Admission {
     pub generation: u64,
+    pub class: PageClass,
     pub frame: Option<FrameTracker>,
     pub discard: Option<Arc<CachedPage>>,
 }
@@ -196,11 +216,18 @@ pub(crate) struct PageCache {
     pub(crate) quarantined: BTreeSet<u64>,
     revoking: BTreeSet<u64>,
     ready: usize,
+    active_ready: usize,
+    mapped_ready: usize,
+    active_slots: usize,
+    active_loading: usize,
+    mapped_loading: usize,
+    allocated_loading: usize,
     pinned: usize,
     failed: u64,
     hits: u64,
     misses: u64,
     evictions: u64,
+    active_evictions: u64,
     invalidations: u64,
 }
 
@@ -219,11 +246,18 @@ impl PageCache {
             quarantined: BTreeSet::new(),
             revoking: BTreeSet::new(),
             ready: 0,
+            active_ready: 0,
+            mapped_ready: 0,
+            active_slots: 0,
+            active_loading: 0,
+            mapped_loading: 0,
+            allocated_loading: 0,
             pinned: 0,
             failed: 0,
             hits: 0,
             misses: 0,
             evictions: 0,
+            active_evictions: 0,
             invalidations: 0,
         }
     }
@@ -237,7 +271,7 @@ impl PageCache {
     }
 
     pub fn stats(&self) -> CacheStats {
-        let resident_pages = self.ready + self.loading.len() + self.retired.len();
+        let resident_pages = self.ready + self.allocated_loading + self.retired.len();
         CacheStats {
             ready: self.ready,
             loading: self.loading.len(),
@@ -250,6 +284,15 @@ impl PageCache {
             misses: self.misses,
             evictions: self.evictions,
             invalidations: self.invalidations,
+            active_quota: self.capacity,
+            active_slots: self.active_slots,
+            active_loading: self.active_loading,
+            mapped_loading: self.mapped_loading,
+            active_ready: self.active_ready,
+            mapped_ready: self.mapped_ready,
+            allocated_loading: self.allocated_loading,
+            quarantined: self.quarantined.len(),
+            active_evictions: self.active_evictions,
         }
     }
 
@@ -285,24 +328,29 @@ impl PageCache {
         seq
     }
 
-    pub fn admit(&mut self, key: PageKey) -> Admit {
+    pub fn admit_active(&mut self, key: PageKey) -> Admit {
         let Some(generation) = self.next_generation() else {
             return Admit::GenerationExhausted;
         };
         let mut frame = None;
         let mut discard = None;
-        let resident = self.ready + self.loading.len() + self.retired.len();
-        if resident >= self.capacity {
+        if self.active_slots >= self.capacity {
             let Some((seq, victim_key)) = self.victims.pop_first() else {
                 return Admit::Full;
             };
             let removed = self.entries.remove(&victim_key);
             match removed {
                 Some(entry)
-                    if entry.page.is_some() && entry.pins == 0 && entry.seq == Some(seq) =>
+                    if entry.page.is_some()
+                        && entry.pins == 0
+                        && entry.seq == Some(seq)
+                        && entry.class == PageClass::Active =>
                 {
                     self.ready -= 1;
+                    self.active_ready -= 1;
+                    self.active_slots -= 1;
                     self.evictions = self.evictions.saturating_add(1);
+                    self.active_evictions = self.active_evictions.saturating_add(1);
                     let page = entry.page.expect("ready entry has page");
                     match Arc::try_unwrap(page) {
                         Ok(page) => frame = Some(page.frame),
@@ -310,12 +358,17 @@ impl PageCache {
                     }
                 }
                 Some(entry) => {
-                    // Restore an entry if a victim invariant was violated.
                     self.entries.insert(victim_key, entry);
                     return Admit::Full;
                 }
                 None => return Admit::Full,
             }
+        }
+        self.active_slots += 1;
+        self.active_loading += 1;
+        let frame_charged = frame.is_some();
+        if frame_charged {
+            self.allocated_loading += 1;
         }
         self.entries.insert(
             key,
@@ -324,6 +377,7 @@ impl PageCache {
                 page: None,
                 pins: 0,
                 seq: None,
+                class: PageClass::Active,
             },
         );
         self.loading.insert(
@@ -332,13 +386,78 @@ impl PageCache {
                 key,
                 waiters: Vec::new(),
                 invalidated: false,
+                class: PageClass::Active,
+                reservation_active: true,
+                frame_charged,
             },
         );
         Admit::Reserved(Admission {
             generation,
+            class: PageClass::Active,
             frame,
             discard,
         })
+    }
+
+    pub fn admit_mapped(&mut self, key: PageKey) -> Admit {
+        let Some(generation) = self.next_generation() else {
+            return Admit::GenerationExhausted;
+        };
+        self.mapped_loading += 1;
+        self.entries.insert(
+            key,
+            LiveEntry {
+                generation,
+                page: None,
+                pins: 0,
+                seq: None,
+                class: PageClass::Mapped,
+            },
+        );
+        self.loading.insert(
+            generation,
+            LoadingSlot {
+                key,
+                waiters: Vec::new(),
+                invalidated: false,
+                class: PageClass::Mapped,
+                reservation_active: true,
+                frame_charged: false,
+            },
+        );
+        Admit::Reserved(Admission {
+            generation,
+            class: PageClass::Mapped,
+            frame: None,
+            discard: None,
+        })
+    }
+
+    pub fn attach_loading_frame(&mut self, generation: u64) -> bool {
+        let Some(slot) = self.loading.get_mut(&generation) else {
+            return false;
+        };
+        if !slot.frame_charged {
+            slot.frame_charged = true;
+            self.allocated_loading += 1;
+        }
+        true
+    }
+
+    fn cancel_loading_reservation(&mut self, slot: &mut LoadingSlot) {
+        if !slot.reservation_active {
+            return;
+        }
+        slot.reservation_active = false;
+        match slot.class {
+            PageClass::Active => {
+                self.active_loading -= 1;
+                self.active_slots -= 1;
+            }
+            PageClass::Mapped => {
+                self.mapped_loading -= 1;
+            }
+        }
     }
 
     pub fn add_waiter(&mut self, generation: u64, ticket: Arc<WaitTicket>) -> bool {
@@ -354,6 +473,7 @@ impl PageCache {
         let key = page.info.key;
         let generation = page.info.generation;
         let seq = self.next_seq();
+        let mut detach_live = false;
         if let Some(entry) = self.entries.get_mut(&key) {
             let matches = entry
                 .page
@@ -365,17 +485,39 @@ impl PageCache {
                     entry.pins -= 1;
                     if entry.pins == 0 {
                         self.pinned -= 1;
-                        entry.seq = Some(seq);
-                        let has_tickets = self
-                            .tickets
-                            .get(&generation)
-                            .map_or(false, |set| !set.is_empty());
-                        if has_tickets {
-                            self.mapped_victims.insert((seq, key));
-                        } else {
-                            self.victims.insert((seq, key));
+                        match entry.class {
+                            PageClass::Active => {
+                                entry.seq = Some(seq);
+                                self.victims.insert((seq, key));
+                            }
+                            PageClass::Mapped => {
+                                let has_tickets = self
+                                    .tickets
+                                    .get(&generation)
+                                    .map_or(false, |set| !set.is_empty());
+                                if has_tickets {
+                                    entry.seq = Some(seq);
+                                    self.mapped_victims.insert((seq, key));
+                                } else if self.active_slots < self.capacity {
+                                    entry.class = PageClass::Active;
+                                    self.mapped_ready -= 1;
+                                    self.active_ready += 1;
+                                    self.active_slots += 1;
+                                    entry.seq = Some(seq);
+                                    self.victims.insert((seq, key));
+                                } else {
+                                    entry.seq = None;
+                                    detach_live = true;
+                                }
+                            }
                         }
                     }
+                }
+                if detach_live {
+                    let removed = self.entries.remove(&key).expect("detached entry missing");
+                    self.ready -= 1;
+                    self.mapped_ready -= 1;
+                    return removed.page;
                 }
                 return None;
             }
@@ -416,10 +558,28 @@ impl PageCache {
                 tickets: Vec::new(),
             };
         };
+        if slot.frame_charged {
+            self.allocated_loading -= 1;
+        }
+        if slot.reservation_active {
+            match slot.class {
+                PageClass::Active => {
+                    self.active_loading -= 1;
+                }
+                PageClass::Mapped => {
+                    self.mapped_loading -= 1;
+                }
+            }
+        }
         let live_matches = self.entries.get(&key).map_or(false, |entry| {
             entry.generation == generation && entry.page.is_none()
         });
         if !publish_allowed || slot.invalidated || !live_matches || slot.key != key {
+            if slot.reservation_active {
+                if slot.class == PageClass::Active {
+                    self.active_slots -= 1;
+                }
+            }
             for ticket in &slot.waiters {
                 ticket.complete_retry();
             }
@@ -440,9 +600,14 @@ impl PageCache {
                 page: Some(page.clone()),
                 pins,
                 seq: None,
+                class: slot.class,
             },
         );
         self.ready += 1;
+        match slot.class {
+            PageClass::Active => self.active_ready += 1,
+            PageClass::Mapped => self.mapped_ready += 1,
+        }
         self.pinned += 1;
         let loader = PageToken { page: page.clone() };
         let mut wake = Vec::with_capacity(waiter_count);
@@ -465,6 +630,20 @@ impl PageCache {
                 tickets: Vec::new(),
             };
         };
+        if slot.frame_charged {
+            self.allocated_loading -= 1;
+        }
+        if slot.reservation_active {
+            match slot.class {
+                PageClass::Active => {
+                    self.active_loading -= 1;
+                    self.active_slots -= 1;
+                }
+                PageClass::Mapped => {
+                    self.mapped_loading -= 1;
+                }
+            }
+        }
         if slot.key == key {
             if let Some(entry) = self.entries.get(&key) {
                 if entry.generation == generation && entry.page.is_none() {
@@ -499,12 +678,38 @@ impl PageCache {
                 self.mapped_victims.remove(&(seq, key));
             }
             if entry.page.is_none() {
-                if let Some(slot) = self.loading.get_mut(&entry.generation) {
+                let generation = entry.generation;
+                let mut release_active_slot = false;
+                if let Some(slot) = self.loading.get_mut(&generation) {
                     slot.invalidated = true;
+                    if slot.reservation_active {
+                        slot.reservation_active = false;
+                        match slot.class {
+                            PageClass::Active => {
+                                self.active_loading -= 1;
+                                release_active_slot = true;
+                            }
+                            PageClass::Mapped => {
+                                self.mapped_loading -= 1;
+                            }
+                        }
+                    }
+                }
+                if release_active_slot {
+                    self.active_slots -= 1;
                 }
                 continue;
             }
             self.ready -= 1;
+            match entry.class {
+                PageClass::Active => {
+                    self.active_ready -= 1;
+                    self.active_slots -= 1;
+                }
+                PageClass::Mapped => {
+                    self.mapped_ready -= 1;
+                }
+            }
             let page = entry.page.expect("ready entry has page");
             let has_tickets = self
                 .tickets
@@ -537,15 +742,53 @@ impl PageCache {
             .map_or(false, |entry| entry.page.is_some())
     }
 
+    fn insert_mapping_ticket(&mut self, key: PageKey, ticket: MapTicket) -> bool {
+        let generation = ticket.generation;
+        let was_empty = self
+            .tickets
+            .get(&generation)
+            .map_or(true, |set| set.is_empty());
+        if !self.tickets.entry(generation).or_default().insert(ticket) {
+            return false;
+        }
+        if was_empty {
+            let mut transferred = false;
+            let mut moved_seq = None;
+            if let Some(entry) = self.entries.get_mut(&key) {
+                if entry.generation == generation
+                    && entry.page.is_some()
+                    && entry.class == PageClass::Active
+                {
+                    entry.class = PageClass::Mapped;
+                    transferred = true;
+                    if entry.pins == 0 {
+                        moved_seq = entry.seq.take();
+                    }
+                }
+            }
+            if transferred {
+                self.active_ready -= 1;
+                self.mapped_ready += 1;
+                self.active_slots -= 1;
+                if let Some(seq) = moved_seq {
+                    self.victims.remove(&(seq, key));
+                    self.mapped_victims.insert((seq, key));
+                }
+            }
+        }
+        true
+    }
+
     pub fn lookup_for_map(
         &mut self,
         key: PageKey,
         req: MapRequest,
         vfs_instance: u64,
     ) -> Option<interface::MappedFrame> {
-        let entry = self.entries.get_mut(&key)?;
-        let page = entry.page.as_ref()?.clone();
-        let generation = entry.generation;
+        let (page, generation) = {
+            let entry = self.entries.get(&key)?;
+            (entry.page.as_ref()?.clone(), entry.generation)
+        };
         if self.quarantined.contains(&generation) {
             return None;
         }
@@ -556,19 +799,8 @@ impl PageCache {
             vfs_instance,
             generation,
         };
-        let inserted = self
-            .tickets
-            .entry(generation)
-            .or_default()
-            .insert(ticket);
-        if !inserted {
+        if !self.insert_mapping_ticket(key, ticket) {
             return None;
-        }
-        if entry.pins == 0 {
-            if let Some(seq) = entry.seq {
-                self.victims.remove(&(seq, key));
-                self.mapped_victims.insert((seq, key));
-            }
         }
         self.hits = self.hits.saturating_add(1);
         Some(interface::MappedFrame {
@@ -585,14 +817,16 @@ impl PageCache {
         req: MapRequest,
         vfs_instance: u64,
     ) -> Option<interface::MappedFrame> {
-        let entry = self.entries.get(&key)?;
-        if entry.page.is_none()
-            || entry.generation != page.info.generation
-            || !Arc::ptr_eq(entry.page.as_ref()?, page)
-        {
-            return None;
-        }
-        let generation = entry.generation;
+        let generation = {
+            let entry = self.entries.get(&key)?;
+            if entry.page.is_none()
+                || entry.generation != page.info.generation
+                || !Arc::ptr_eq(entry.page.as_ref()?, page)
+            {
+                return None;
+            }
+            entry.generation
+        };
         if self.quarantined.contains(&generation) {
             return None;
         }
@@ -603,19 +837,8 @@ impl PageCache {
             vfs_instance,
             generation,
         };
-        let inserted = self
-            .tickets
-            .entry(generation)
-            .or_default()
-            .insert(ticket);
-        if !inserted {
+        if !self.insert_mapping_ticket(key, ticket) {
             return None;
-        }
-        if entry.pins == 0 {
-            if let Some(seq) = entry.seq {
-                self.victims.remove(&(seq, key));
-                self.mapped_victims.insert((seq, key));
-            }
         }
         Some(interface::MappedFrame {
             ticket,
@@ -633,15 +856,21 @@ impl PageCache {
             return None;
         }
         let generation = ticket.generation;
-        let Some(set) = self.tickets.get_mut(&generation) else {
-            return None;
+        let empty = {
+            let Some(set) = self.tickets.get_mut(&generation) else {
+                return None;
+            };
+            if !set.remove(&ticket) {
+                return None;
+            }
+            let empty = set.is_empty();
+            if empty {
+                self.tickets.remove(&generation);
+            }
+            empty
         };
-        if !set.remove(&ticket) {
+        if !empty {
             return None;
-        }
-        let empty = set.is_empty();
-        if empty {
-            self.tickets.remove(&generation);
         }
         if let Some(entry_key) = self
             .entries
@@ -649,20 +878,52 @@ impl PageCache {
             .find(|(_, entry)| entry.generation == generation && entry.page.is_some())
             .map(|(key, _)| *key)
         {
-            if empty {
-                if let Some(entry) = self.entries.get_mut(&entry_key) {
-                    if entry.pins == 0 {
-                        if let Some(seq) = entry.seq {
-                            self.mapped_victims.remove(&(seq, entry_key));
+            let fallback_seq = self.next_seq();
+            let mut detach = false;
+            let mut reactivated = false;
+            {
+                let entry = self
+                    .entries
+                    .get_mut(&entry_key)
+                    .expect("live entry disappeared");
+                if entry.pins == 0 {
+                    let old_seq = entry.seq.take();
+                    if let Some(seq) = old_seq {
+                        self.mapped_victims.remove(&(seq, entry_key));
+                    }
+                    if entry.class == PageClass::Mapped {
+                        if self.active_slots < self.capacity {
+                            let seq = old_seq.unwrap_or(fallback_seq);
+                            entry.class = PageClass::Active;
+                            entry.seq = Some(seq);
                             self.victims.insert((seq, entry_key));
+                            reactivated = true;
+                        } else {
+                            detach = true;
                         }
+                    } else if let Some(seq) = old_seq {
+                        self.victims.insert((seq, entry_key));
                     }
                 }
+            }
+            if reactivated {
+                self.mapped_ready -= 1;
+                self.active_ready += 1;
+                self.active_slots += 1;
+            }
+            if detach {
+                let removed = self
+                    .entries
+                    .remove(&entry_key)
+                    .expect("detached entry disappeared");
+                self.ready -= 1;
+                self.mapped_ready -= 1;
+                return removed.page;
             }
             return None;
         }
         if let Some(retired) = self.retired.get(&generation) {
-            if empty && retired.pins == 0 {
+            if retired.pins == 0 {
                 return self.retired.remove(&generation).map(|entry| entry.page);
             }
         }
@@ -674,7 +935,11 @@ impl PageCache {
         let Some(entry) = self.entries.remove(&key) else {
             return None;
         };
-        if entry.page.is_none() || entry.pins != 0 || entry.seq != Some(seq) {
+        if entry.page.is_none()
+            || entry.pins != 0
+            || entry.seq != Some(seq)
+            || entry.class != PageClass::Mapped
+        {
             self.entries.insert(key, entry);
             return None;
         }
@@ -693,12 +958,14 @@ impl PageCache {
                     page: Some(page),
                     pins: 0,
                     seq: Some(seq),
+                    class: PageClass::Mapped,
                 },
             );
             self.mapped_victims.insert((seq, key));
             return None;
         }
         self.ready -= 1;
+        self.mapped_ready -= 1;
         self.evictions = self.evictions.saturating_add(1);
         self.retired.insert(
             generation,

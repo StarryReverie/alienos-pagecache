@@ -472,7 +472,7 @@ pub(super) fn note_wake_sent(_key: &PageKey) {}
 #[cfg(feature = "page-cache-trace")]
 pub(super) fn print_stats(stats: super::bookkeeping::CacheStats) {
     basic::println!(
-        "VFS_PAGE_CACHE_STATS ready={} loading={} retired={} pinned={} resident_pages={} resident_bytes={} failed={} hits={} misses={} evictions={} invalidations={}",
+        "VFS_PAGE_CACHE_STATS ready={} loading={} retired={} pinned={} resident_pages={} resident_bytes={} failed={} hits={} misses={} evictions={} invalidations={} active_quota={} active_slots={} active_loading={} mapped_loading={} active_ready={} mapped_ready={} allocated_loading={} quarantined={} active_evictions={}",
         stats.ready,
         stats.loading,
         stats.retired,
@@ -483,7 +483,16 @@ pub(super) fn print_stats(stats: super::bookkeeping::CacheStats) {
         stats.hits,
         stats.misses,
         stats.evictions,
-        stats.invalidations
+        stats.invalidations,
+        stats.active_quota,
+        stats.active_slots,
+        stats.active_loading,
+        stats.mapped_loading,
+        stats.active_ready,
+        stats.mapped_ready,
+        stats.allocated_loading,
+        stats.quarantined,
+        stats.active_evictions
     );
 }
 

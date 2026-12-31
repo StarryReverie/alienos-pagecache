@@ -439,28 +439,13 @@ pub fn map_acquire(
                         Step::Wait
                     } else {
                         state.pages.record_miss();
-                        match state.pages.admit(key) {
+                        match state.pages.admit_mapped(key) {
                             Admit::Reserved(admission) => {
                                 let plan = state.begin_fill(&key);
                                 Step::Load(admission, plan)
                             }
                             Admit::GenerationExhausted => Step::Error(LinuxErrno::ENOMEM),
                             Admit::Full => {
-                                if let Some((generation, tickets)) =
-                                    state.pages.begin_revoke_mapped_victim()
-                                {
-                                    drop(state);
-                                    if let Err(error) = revoke_tickets(&tickets) {
-                                        CACHE
-                                            .lock()
-                                            .pages
-                                            .quarantine_generation(generation);
-                                        return Err(error);
-                                    }
-                                    let pages = finish_revokes(&[generation]);
-                                    drop(pages);
-                                    continue;
-                                }
                                 waiter.enqueue(&mut state);
                                 Step::Wait
                             }
@@ -559,15 +544,15 @@ fn load_page(
         drop(discard);
     }
     let generation = admission.generation;
-    let frame = match admission.frame.take() {
-        Some(frame) => frame,
+    let (frame, attach_frame) = match admission.frame.take() {
+        Some(frame) => (frame, false),
         None => {
             if hooks::should_fail_frame_alloc(plan) {
                 fail_load(key, generation);
                 return LoadOutcome::Error(LinuxErrno::ENOMEM);
             }
             match FrameTracker::try_new_cache(1) {
-                FrameAllocation::Frame(frame) => frame,
+                FrameAllocation::Frame(frame) => (frame, true),
                 FrameAllocation::ReserveDenied | FrameAllocation::Exhausted => {
                     fail_load(key, generation);
                     return LoadOutcome::Error(LinuxErrno::ENOMEM);
@@ -575,6 +560,16 @@ fn load_page(
             }
         }
     };
+    if attach_frame {
+        let attached = {
+            let mut state = CACHE.lock();
+            state.pages.attach_loading_frame(generation)
+        };
+        if !attached {
+            drop(frame);
+            return LoadOutcome::Retry;
+        }
+    }
 
     let injected = match hooks::resolve_fill(&key, generation, plan) {
         Ok(injected) => injected,
@@ -747,7 +742,7 @@ pub fn read(
                     }
                     Lookup::Absent => {
                         state.pages.record_miss();
-                        match state.pages.admit(key) {
+                        match state.pages.admit_active(key) {
                             Admit::Reserved(admission) => {
                                 let plan = state.begin_fill(&key);
                                 Step::Load(admission, plan)
