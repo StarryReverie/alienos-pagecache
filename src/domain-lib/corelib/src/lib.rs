@@ -109,6 +109,11 @@ pub trait CoreFunction: Send + Sync {
     fn sys_free_frame(&self, domain_id: u64, frame: RawFrame, n: usize);
     fn sys_frame_allocator_stats(&self) -> FrameAllocatorStats;
     fn sys_set_frame_watermarks(&self, low: usize, high: usize) -> bool;
+    fn sys_pressure_register_worker(&self) -> AlienResult<()>;
+    fn sys_pressure_wake_sequence(&self) -> u64;
+    fn sys_pressure_latched(&self) -> bool;
+    fn sys_pressure_no_progress(&self);
+    fn sys_notify_reclaim_eligible(&self);
     fn sys_write_console(&self, s: &str);
     fn sys_backtrace(&self, domain_id: u64);
     fn sys_trampoline_addr(&self) -> usize;
@@ -202,6 +207,26 @@ mod core_impl {
 
     pub fn set_frame_watermarks(low: usize, high: usize) -> bool {
         CORE_FUNC.get_must().sys_set_frame_watermarks(low, high)
+    }
+
+    pub fn register_pressure_worker() -> AlienResult<()> {
+        CORE_FUNC.get_must().sys_pressure_register_worker()
+    }
+
+    pub fn pressure_wake_sequence() -> u64 {
+        CORE_FUNC.get_must().sys_pressure_wake_sequence()
+    }
+
+    pub fn pressure_latched() -> bool {
+        CORE_FUNC.get_must().sys_pressure_latched()
+    }
+
+    pub fn pressure_no_progress() {
+        CORE_FUNC.get_must().sys_pressure_no_progress();
+    }
+
+    pub fn notify_reclaim_eligible() {
+        CORE_FUNC.get_must().sys_notify_reclaim_eligible();
     }
 
     pub fn write_console(s: &str) {

@@ -26,6 +26,9 @@ STAT_FIELDS = (
     "allocated_loading",
     "quarantined",
     "active_evictions",
+    "pressure_releases",
+    "active_pressure_releases",
+    "mapped_pressure_releases",
 )
 
 

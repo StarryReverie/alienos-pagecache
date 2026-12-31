@@ -3,6 +3,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::OpenOptionsExt,
+    time::{Duration, Instant},
 };
 
 const PAGE_SIZE: usize = 4096;
@@ -65,6 +66,67 @@ fn set_watermark(low: usize, high: usize) -> io::Result<()> {
     Ok(())
 }
 
+fn warm_active_cache() -> io::Result<()> {
+    let pages = 128usize;
+    let path = "/tests/memory-active-file.bin";
+    {
+        let mut writer = OpenOptions::new()
+            .create(true)
+            .mode(0o600)
+            .write(true)
+            .open(path)?;
+        let mut page = vec![0u8; PAGE_SIZE];
+        for page_index in 0..pages {
+            for (offset, byte) in page.iter_mut().enumerate() {
+                *byte = ((page_index * PAGE_SIZE + offset) % 239) as u8;
+            }
+            writer.write_all(&page)?;
+        }
+    }
+    let mut reader = File::open(path)?;
+    let mut buf = vec![0u8; PAGE_SIZE];
+    for _ in 0..pages {
+        let mut read = 0usize;
+        while read < PAGE_SIZE {
+            let count = reader.read(&mut buf[read..])?;
+            if count == 0 {
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "warm file"));
+            }
+            read += count;
+        }
+    }
+    println!("MEMORY_WARM_ACTIVE_OK");
+    Ok(())
+}
+
+fn active_pressure(low: usize, high: usize, pages: usize) -> io::Result<()> {
+    let hook_path = format!("/tests/cache-hook-watermark-p{low}-{high}.bin");
+    println!("MEMORY_ACTIVE_PRESSURE_BEGIN");
+    let _watermark = open_hook(&hook_path)?;
+    println!("MEMORY_ACTIVE_CHECK_BEGIN");
+    let _before = memstats()?;
+    let len = pages * PAGE_SIZE;
+    let addr = unsafe { mmap(core::ptr::null_mut(), len, 3, 0x22, -1, 0) };
+    if addr as usize == usize::MAX {
+        return Err(io::Error::last_os_error());
+    }
+    for page in 0..pages {
+        unsafe {
+            core::ptr::write_volatile(addr.add(page * PAGE_SIZE), page as u8);
+        }
+    }
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(100) {
+        std::thread::yield_now();
+    }
+    let _after = memstats()?;
+    if unsafe { munmap(addr, len) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    println!("MEMORY_ACTIVE_PRESSURE_OK");
+    Ok(())
+}
+
 fn reserve_denied(low: usize, high: usize) -> io::Result<()> {
     let path = "/tests/memory-reserve-file-0.bin";
     let mut file = OpenOptions::new()
@@ -110,6 +172,13 @@ fn main() -> io::Result<()> {
             let low = env::args().nth(2).unwrap().parse().unwrap();
             let high = env::args().nth(3).unwrap().parse().unwrap();
             reserve_denied(low, high)
+        }
+        Some("warm-active") => warm_active_cache(),
+        Some("active-pressure") => {
+            let low = env::args().nth(2).unwrap().parse().unwrap();
+            let high = env::args().nth(3).unwrap().parse().unwrap();
+            let pages = env::args().nth(4).unwrap().parse().unwrap();
+            active_pressure(low, high, pages)
         }
         _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "usage: memory")),
     }

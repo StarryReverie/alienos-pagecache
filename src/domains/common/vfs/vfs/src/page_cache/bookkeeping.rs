@@ -106,6 +106,9 @@ pub(crate) struct CacheStats {
     pub allocated_loading: usize,
     pub quarantined: usize,
     pub active_evictions: u64,
+    pub pressure_releases: u64,
+    pub active_pressure_releases: u64,
+    pub mapped_pressure_releases: u64,
 }
 
 pub(crate) enum WaitOutcome {
@@ -228,6 +231,9 @@ pub(crate) struct PageCache {
     misses: u64,
     evictions: u64,
     active_evictions: u64,
+    pressure_releases: u64,
+    active_pressure_releases: u64,
+    mapped_pressure_releases: u64,
     invalidations: u64,
 }
 
@@ -258,6 +264,9 @@ impl PageCache {
             misses: 0,
             evictions: 0,
             active_evictions: 0,
+            pressure_releases: 0,
+            active_pressure_releases: 0,
+            mapped_pressure_releases: 0,
             invalidations: 0,
         }
     }
@@ -293,6 +302,9 @@ impl PageCache {
             allocated_loading: self.allocated_loading,
             quarantined: self.quarantined.len(),
             active_evictions: self.active_evictions,
+            pressure_releases: self.pressure_releases,
+            active_pressure_releases: self.active_pressure_releases,
+            mapped_pressure_releases: self.mapped_pressure_releases,
         }
     }
 
@@ -728,6 +740,50 @@ impl PageCache {
             }
         }
         dropped
+    }
+
+    pub fn take_active_victims(&mut self, limit: usize) -> Vec<Arc<CachedPage>> {
+        let mut dropped = Vec::with_capacity(limit.min(32));
+        while dropped.len() < limit {
+            let Some((seq, key)) = self.victims.pop_first() else {
+                break;
+            };
+            let Some(entry) = self.entries.remove(&key) else {
+                continue;
+            };
+            if entry.page.is_none()
+                || entry.pins != 0
+                || entry.seq != Some(seq)
+                || entry.class != PageClass::Active
+            {
+                if entry.seq == Some(seq) {
+                    self.victims.insert((seq, key));
+                }
+                self.entries.insert(key, entry);
+                continue;
+            }
+            self.ready -= 1;
+            self.active_ready -= 1;
+            self.active_slots -= 1;
+            if let Some(page) = entry.page {
+                dropped.push(page);
+            }
+        }
+        self.pressure_releases = self
+            .pressure_releases
+            .saturating_add(dropped.len() as u64);
+        self.active_pressure_releases = self
+            .active_pressure_releases
+            .saturating_add(dropped.len() as u64);
+        dropped
+    }
+
+    pub fn has_temporary_blockers(&self) -> bool {
+        self.pinned > 0 || !self.loading.is_empty()
+    }
+
+    pub fn has_reclaimable_mapped(&self) -> bool {
+        !self.mapped_victims.is_empty()
     }
 
     pub fn has_loading_key(&self, key: PageKey) -> bool {

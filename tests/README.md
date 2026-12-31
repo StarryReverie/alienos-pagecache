@@ -81,7 +81,7 @@ Markers:
 tests/qemu/
   boot/test_shell_boot.py
   smp/test_hart_startup.py
-  memory/{test_frame_accounting}.py
+  memory/{test_frame_accounting,test_pressure_reclaim}.py
   page_cache/{test_basic_read,test_offset_semantics,test_cache_reuse,
               test_mutation,test_large_read,test_concurrent_fill,
               test_pressure,test_fail_io,test_fail_alloc,test_fail_waiter,

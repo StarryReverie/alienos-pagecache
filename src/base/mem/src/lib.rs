@@ -18,7 +18,8 @@ mod vmm;
 
 pub use data::INITRD_DATA;
 pub use frame::{
-    alloc_frame_trackers, alloc_frames, frame_allocator_stats, free_frames, phys_to_kern_virt,
+    alloc_frame_trackers, alloc_frames, clear_pressure_latch, frame_allocator_stats, free_frames,
+    notify_reclaim_eligible, phys_to_kern_virt, pressure_latched, pressure_wake_sequence,
     set_frame_watermarks_for_test, try_alloc_cache_frames, try_alloc_frames, FrameAllocOutcome,
     FrameAllocatorStats, FrameTracker,
 };

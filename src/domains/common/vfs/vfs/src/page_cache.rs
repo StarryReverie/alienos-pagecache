@@ -44,6 +44,7 @@ struct ReadCache {
     admission: AdmissionPolicy,
     saved_admission: Option<AdmissionPolicy>,
     replace_prepared: bool,
+    reclaiming: bool,
     map_waiters: VecDeque<u64>,
     next_map_waiter: u64,
     hooks: hooks::Hooks,
@@ -87,6 +88,7 @@ static CACHE: Lazy<Mutex<ReadCache>> = Lazy::new(|| {
         admission: AdmissionPolicy::Enabled,
         saved_admission: None,
         replace_prepared: false,
+        reclaiming: false,
         map_waiters: VecDeque::new(),
         next_map_waiter: 1,
         hooks: hooks::Hooks::new(),
@@ -100,6 +102,7 @@ impl Drop for PageToken {
             state.pages.release(&self.page)
         };
         drop(removed);
+        basic::notify_reclaim_eligible();
     }
 }
 
@@ -161,7 +164,9 @@ pub fn arm_test_hook(dentry: &Arc<dyn vfscore::dentry::VfsDentry>, path: &str) {
                 let dropped = state.pages.set_capacity_for_test(1);
                 (None, dropped, false, None)
             }
-            hooks::HookArm::MemoryStats => (None, Vec::new(), true, None),
+            hooks::HookArm::MemoryStats => {
+                (Some(state.pages.stats()), Vec::new(), true, None)
+            }
             hooks::HookArm::Watermark { low, high } => {
                 (None, Vec::new(), false, Some((low, high)))
             }
@@ -320,6 +325,7 @@ pub fn map_release(ticket: MapTicket) -> AlienResult<()> {
         state.pages.release_mapping(ticket, instance)
     };
     drop(page);
+    basic::notify_reclaim_eligible();
     Ok(())
 }
 
@@ -332,6 +338,7 @@ pub fn prepare_replace() -> AlienResult<()> {
         if !state.pages.can_replace()
             || state.mutations != 0
             || !state.map_waiters.is_empty()
+            || state.reclaiming
             || state.admission == AdmissionPolicy::Replacing
         {
             return Err(LinuxErrno::EBUSY);
@@ -353,6 +360,51 @@ pub fn cancel_replace() -> AlienResult<()> {
     state.admission = state.saved_admission.take().unwrap_or(AdmissionPolicy::Enabled);
     state.replace_prepared = false;
     Ok(())
+}
+
+const MAX_RECLAIM_BATCH: usize = 32;
+
+pub fn reclaim_batch(max_frames: usize) -> AlienResult<interface::ReclaimBatchResult> {
+    use interface::{
+        ReclaimBatchResult, RECLAIM_NO_VICTIMS, RECLAIM_PROGRESS, RECLAIM_REPLACEMENT_BUSY,
+        RECLAIM_TEMPORARILY_PINNED,
+    };
+    let limit = max_frames.min(MAX_RECLAIM_BATCH);
+    let (dropped, reason) = {
+        let mut state = CACHE.lock();
+        if state.admission == AdmissionPolicy::Replacing {
+            return Ok(ReclaimBatchResult {
+                freed: 0,
+                reason: RECLAIM_REPLACEMENT_BUSY,
+            });
+        }
+        if state.reclaiming {
+            return Ok(ReclaimBatchResult {
+                freed: 0,
+                reason: RECLAIM_TEMPORARILY_PINNED,
+            });
+        }
+        state.reclaiming = true;
+        let dropped = state.pages.take_active_victims(limit);
+        let reason = if !dropped.is_empty() {
+            RECLAIM_PROGRESS
+        } else if state.pages.has_temporary_blockers() {
+            RECLAIM_TEMPORARILY_PINNED
+        } else {
+            RECLAIM_NO_VICTIMS
+        };
+        (dropped, reason)
+    };
+    let freed = dropped.len();
+    drop(dropped);
+    {
+        let mut state = CACHE.lock();
+        state.reclaiming = false;
+    }
+    if freed > 0 {
+        basic::notify_reclaim_eligible();
+    }
+    Ok(ReclaimBatchResult { freed, reason })
 }
 
 struct MapWaiterGuard {

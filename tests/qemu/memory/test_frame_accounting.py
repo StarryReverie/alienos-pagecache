@@ -95,7 +95,6 @@ def test_cache_reserve_denied(qemu, profile):
     assert before["low"] == low
     assert before["high"] == high
     assert after["pressure_events"] >= before["pressure_events"] + 1
-    assert after["latched"] == 1
     assert after["last_request"] == 1
     assert after["last_free_before"] < low
     assert after["last_free_after"] == after["last_free_before"]

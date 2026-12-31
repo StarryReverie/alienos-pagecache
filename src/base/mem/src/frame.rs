@@ -1,7 +1,7 @@
 use alloc::boxed::Box;
 use core::{
     ops::{Deref, DerefMut},
-    sync::atomic::AtomicUsize,
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 use config::{FRAME_BITS, FRAME_SIZE};
@@ -47,6 +47,8 @@ impl FrameAllocatorState {
 }
 
 pub static FRAME_ALLOCATOR: Mutex<FrameAllocatorState> = Mutex::new(FrameAllocatorState::new());
+static PRESSURE_WAKE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+static PRESSURE_LATCHED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FrameAllocatorStats {
@@ -90,15 +92,18 @@ impl FrameAllocatorState {
             return;
         }
         self.pressure_latched = true;
+        PRESSURE_LATCHED.store(true, Ordering::Release);
         self.pressure_sequence = self.pressure_sequence.wrapping_add(1);
+        PRESSURE_WAKE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
         self.last_request = request;
         self.last_free_before = free_before;
         self.last_free_after = free_after;
     }
 
     fn note_free_locked(&mut self) {
-        if self.free >= self.high {
+        if self.free >= self.high && self.pressure_latched {
             self.pressure_latched = false;
+            PRESSURE_LATCHED.store(false, Ordering::Release);
         }
     }
 
@@ -161,6 +166,8 @@ pub fn init_frame_allocator(start: usize, end: usize) {
     state.high = high;
     state.pressure_sequence = 0;
     state.pressure_latched = false;
+    PRESSURE_LATCHED.store(false, Ordering::Release);
+    PRESSURE_WAKE_SEQUENCE.store(0, Ordering::Release);
     state.last_request = 0;
     state.last_free_before = free;
     state.last_free_after = free;
@@ -231,6 +238,24 @@ pub fn set_frame_watermarks_for_test(low: usize, high: usize) -> bool {
     state.high = high;
     state.note_free_locked();
     true
+}
+
+pub fn pressure_wake_sequence() -> u64 {
+    PRESSURE_WAKE_SEQUENCE.load(Ordering::Acquire)
+}
+
+pub fn pressure_latched() -> bool {
+    PRESSURE_LATCHED.load(Ordering::Acquire)
+}
+
+pub fn clear_pressure_latch() {
+    let mut state = FRAME_ALLOCATOR.lock();
+    state.pressure_latched = false;
+    PRESSURE_LATCHED.store(false, Ordering::Release);
+}
+
+pub fn notify_reclaim_eligible() {
+    PRESSURE_WAKE_SEQUENCE.fetch_add(1, Ordering::AcqRel);
 }
 
 #[derive(Debug)]

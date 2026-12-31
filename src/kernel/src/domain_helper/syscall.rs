@@ -105,6 +105,26 @@ impl CoreFunction for DomainSyscall {
         mem::set_frame_watermarks_for_test(low, high)
     }
 
+    fn sys_pressure_register_worker(&self) -> corelib::AlienResult<()> {
+        crate::memory_pressure::register_worker()
+    }
+
+    fn sys_pressure_wake_sequence(&self) -> u64 {
+        mem::pressure_wake_sequence()
+    }
+
+    fn sys_pressure_latched(&self) -> bool {
+        mem::pressure_latched()
+    }
+
+    fn sys_pressure_no_progress(&self) {
+        mem::clear_pressure_latch();
+    }
+
+    fn sys_notify_reclaim_eligible(&self) {
+        mem::notify_reclaim_eligible();
+    }
+
     fn sys_write_console(&self, s: &str) {
         iprint!("{}", s);
     }

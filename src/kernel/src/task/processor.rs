@@ -98,6 +98,7 @@ pub fn schedule() {
 
 pub fn cpu_loop() {
     loop {
+        crate::memory_pressure::pump();
         let cpu = current_cpu();
         let current_task = take_current_task();
         if let Some(task) = current_task {
