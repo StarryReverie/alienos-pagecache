@@ -4,9 +4,11 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-None. The [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) and merged into `main` with K3 hardware execution unverified; the stage branch and earlier merged branches were removed. The previous [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main`.
+The [frame-backed VFS page cache](records/2026-12-31-frame-backed-page-cache/goal.md) stage is active with a defined [design](records/2026-12-31-frame-backed-page-cache/design.md). It replaces heap page payloads with VFS-owned physical frames, adds generation-scoped pins/retired lifetime, bounded frame accounting, and a corrected kernel wait/wakeup primitive. File mappings remain out of scope; capacity waiting and fixed/active cache pools are deferred.
 
-Stage changes:
+The previous [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) and merged into `main` with K3 hardware execution unverified; the stage branch and earlier merged branches were removed. The earlier [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main`.
+
+## Recent closed stage changes
 
 - Stage goal/design records the Meson/pytest goal, detailed design, and test-organization revision.
 - Tools and Cargo adapter add pinned Meson/Ninja/pytest tools and the Cargo adapter/domain resolver.
@@ -36,6 +38,6 @@ Stage changes:
 
 ## Next stage and long-term direction
 
-The next planned stage connects read-only file-backed `mmap(MAP_PRIVATE, PROT_READ)` faults to the VFS cache pages, with mapping lifetime and revocation rules.
+After the frame-backed page cache, the next planned stage connects read-only file-backed `mmap(MAP_PRIVATE, PROT_READ)` faults to the VFS cache frames, with mapping lifetime, rmap, revocation, and TLB invalidation rules. A later stage will separate fixed and active page-cache pools and define capacity/reclaim behavior for mapped pages.
 
 The long-term framework collects read and file-fault events in the kernel, publishes access patterns to a customizable user-space policy runtime, routes by file path, and accepts prefetch and eviction recommendations. The first application is reducing embedded small-LLM weight-loading latency. eBPF is a later event-collection option. Swap and LLM KV-cache management are outside this disk file-cache project.
