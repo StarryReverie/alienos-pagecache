@@ -2,7 +2,7 @@
 
 [Stage goal](goal.md) · [Design](design.md)
 
-Closed on 2026-12-31 on branch `meson-build-and-test` with the QEMU suite verified and K3 hardware execution unverified because no board was available in this environment.
+Closed on 2026-12-31 with the QEMU suite verified and K3 hardware execution unverified because no board was available in this environment.
 
 ## Acceptance results and evidence
 
@@ -49,5 +49,5 @@ The obsolete manual helper targets `src/Makefile`, `src/user/apps/Makefile`, `sr
 
 ## Related changes and reference material
 
-- Commits on `meson-build-and-test`: `c6a1ee5` stage goal/design, `0096e0f` tools and Cargo adapter, `1f7852a` QEMU Meson targets, `cd38c3d` QEMU pytest migration, `aa17065` K3 Meson targets, `4372f5b` K3 pytest migration; final docs closeout commit follows.
+- Stage changes: stage goal/design, pinned tools and Cargo adapter/domain resolver, QEMU Meson targets and packaging helpers/image manifest, QEMU pytest migration, K3 Meson targets and embedded initramfs handling, K3 pytest migration with board lock/retry/cleanup/SD-write gating, and closeout documentation.
 - Key paths: `meson.build`, `meson_options.txt`, `build-system/domains.py`, `build-system/cargo_adapter.py`, `build-system/package.py`, `build-system/manifest.py`, `tests/conftest.py`, `tests/qemu/`, `tests/k3/`, `tests/support/`, `tests/README.md`, `src/base/platform/build.rs`, `src/base/platform/src/k3_riscv/mod.rs`.

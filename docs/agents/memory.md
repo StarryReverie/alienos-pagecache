@@ -4,16 +4,16 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-None. The [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) and merged into `main` at `3abf446` with K3 hardware execution unverified; the stage branch and earlier merged branches were removed. The previous [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main` at `942147b`.
+None. The [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) and merged into `main` with K3 hardware execution unverified; the stage branch and earlier merged branches were removed. The previous [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main`.
 
-Stage commits:
+Stage changes:
 
-- `c6a1ee5` records the Meson/pytest goal, detailed design, and test-organization revision.
-- `0096e0f` adds pinned Meson/Ninja/pytest tools and the Cargo adapter/domain resolver.
-- `1f7852a` adds the QEMU Meson image graph, packaging helpers, and image manifest.
-- `cd38c3d` migrates QEMU integration tests to behavior-categorized pytest cases and splits guest test modes.
-- `aa17065` adds K3 Meson targets and per-configuration embedded initramfs handling.
-- `4372f5b` migrates K3 board tests to pytest and adds board lock/retry/cleanup/SD-write gating.
+- Stage goal/design records the Meson/pytest goal, detailed design, and test-organization revision.
+- Tools and Cargo adapter add pinned Meson/Ninja/pytest tools and the Cargo adapter/domain resolver.
+- QEMU Meson commit adds the QEMU image graph, packaging helpers, and image manifest.
+- QEMU pytest commit migrates integration tests to behavior-categorized pytest cases and splits guest test modes.
+- K3 Meson commit adds K3 targets and per-configuration embedded initramfs handling.
+- K3 pytest commit migrates board tests to pytest and adds board lock/retry/cleanup/SD-write gating.
 - Final `docs(build)` closeout commit adds the summary, test mapping documentation, index, and this memory.
 
 ## Verified behavior

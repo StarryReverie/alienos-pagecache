@@ -2,7 +2,7 @@
 
 [Stage goal](goal.md) · [Design](design.md)
 
-Closed on 2026-12-31 with all goal acceptance criteria exercised through the RISC-V integration runner. The final implementation commit is `d3fb9a9` on branch `vfs-read-page-cache`.
+Closed on 2026-12-31 with all goal acceptance criteria exercised through the RISC-V integration runner.
 
 ## Acceptance results and evidence
 
