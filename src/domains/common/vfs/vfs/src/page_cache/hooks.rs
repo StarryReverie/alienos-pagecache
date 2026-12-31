@@ -1,8 +1,10 @@
 //! Test instrumentation and trace events for the VFS page cache. Production
 //! builds compile the hooks out; the public operations remain no-ops.
 
-use super::bookkeeping::{FileIdentity, PageKey};
-use super::ReadCache;
+use super::{
+    bookkeeping::{FileIdentity, PageKey},
+    ReadCache,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg(feature = "page-cache-trace")]
@@ -13,6 +15,11 @@ enum TestHookMode {
     PauseFill,
     FailWaiter,
     PauseMutation,
+    PauseHit,
+    Stats,
+    SmallCache,
+    FailFrameAlloc,
+    WakeBeforeWait,
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -21,6 +28,7 @@ struct TestHook {
     page: u64,
     consumed: bool,
     waiter_seen: bool,
+    woke: bool,
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -31,16 +39,19 @@ const PAUSE_YIELD_LIMIT: usize = 10_000_000;
 enum FillAction {
     FailIo,
     FailAlloc,
+    FailFrameAlloc,
     PauseFill,
     FailWaiter,
 }
 
+#[derive(Clone, Copy)]
 #[cfg(feature = "page-cache-trace")]
 pub(super) struct FillPlan {
     action: Option<FillAction>,
     pub(super) epoch: u64,
 }
 
+#[derive(Clone, Copy)]
 #[cfg(not(feature = "page-cache-trace"))]
 pub(super) struct FillPlan {
     pub(super) epoch: u64,
@@ -61,6 +72,11 @@ fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64)> {
         "pause" => TestHookMode::PauseFill,
         "failure" => TestHookMode::FailWaiter,
         "mutate" => TestHookMode::PauseMutation,
+        "hit" => TestHookMode::PauseHit,
+        "stats" => TestHookMode::Stats,
+        "cap1" => TestHookMode::SmallCache,
+        "frame" => TestHookMode::FailFrameAlloc,
+        "beforewait" => TestHookMode::WakeBeforeWait,
         _ => return None,
     };
     let page = parts.next()?.strip_prefix('p')?.parse().ok()?;
@@ -74,8 +90,16 @@ pub(super) fn is_test_hook_path(path: &str) -> bool {
 
 #[cfg(feature = "page-cache-trace")]
 use alloc::collections::BTreeMap;
+
 #[cfg(feature = "page-cache-trace")]
 use basic::{constants::LinuxErrno, AlienResult};
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) enum HookArm {
+    None,
+    Stats,
+    SmallCache,
+}
 
 pub(super) struct Hooks {
     #[cfg(feature = "page-cache-trace")]
@@ -102,10 +126,15 @@ impl Hooks {
     }
 
     #[cfg(feature = "page-cache-trace")]
-    pub(super) fn arm(&mut self, file: FileIdentity, path: &str) {
+    pub(super) fn arm(&mut self, file: FileIdentity, path: &str) -> HookArm {
         let Some((mode, page)) = parse_test_hook_path(path) else {
-            return;
+            return HookArm::None;
         };
+        match mode {
+            TestHookMode::Stats => return HookArm::Stats,
+            TestHookMode::SmallCache => return HookArm::SmallCache,
+            _ => {}
+        }
         self.hooks.insert(
             file,
             TestHook {
@@ -113,8 +142,10 @@ impl Hooks {
                 page,
                 consumed: false,
                 waiter_seen: false,
+                woke: false,
             },
         );
+        HookArm::None
     }
 
     #[cfg(feature = "page-cache-trace")]
@@ -147,6 +178,53 @@ impl Hooks {
             hook.consumed = true;
         }
     }
+
+    #[cfg(feature = "page-cache-trace")]
+    fn pause_hit_epoch(&self, key: &PageKey) -> Option<u64> {
+        self.hooks
+            .get(&key.file)
+            .filter(|hook| {
+                hook.mode == TestHookMode::PauseHit && hook.page == key.index && !hook.consumed
+            })
+            .map(|_| self.epoch)
+    }
+
+    #[cfg(feature = "page-cache-trace")]
+    fn finish_pause_hit(&mut self, key: &PageKey) {
+        if let Some(hook) = self.hooks.get_mut(&key.file) {
+            hook.consumed = true;
+        }
+    }
+
+    #[cfg(feature = "page-cache-trace")]
+    fn delay_waiter_active(&self, key: &PageKey) -> bool {
+        self.hooks.get(&key.file).map_or(false, |hook| {
+            hook.mode == TestHookMode::WakeBeforeWait && hook.page == key.index && !hook.consumed
+        })
+    }
+
+    #[cfg(feature = "page-cache-trace")]
+    fn finish_delay_waiter(&mut self, key: &PageKey) {
+        if let Some(hook) = self.hooks.get_mut(&key.file) {
+            hook.consumed = true;
+        }
+    }
+
+    #[cfg(feature = "page-cache-trace")]
+    fn wake_sent(&self, key: &PageKey) -> bool {
+        self.hooks.get(&key.file).map_or(false, |hook| {
+            hook.mode == TestHookMode::WakeBeforeWait && hook.woke
+        })
+    }
+
+    #[cfg(feature = "page-cache-trace")]
+    fn finish_wake(&mut self, key: &PageKey) {
+        if let Some(hook) = self.hooks.get_mut(&key.file) {
+            if hook.mode == TestHookMode::WakeBeforeWait {
+                hook.woke = true;
+            }
+        }
+    }
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -161,7 +239,12 @@ impl ReadCache {
     pub(super) fn note_loading(&mut self, key: &PageKey) {
         if let Some(hook) = self.hooks.hooks.get_mut(&key.file) {
             if hook.page == key.index
-                && matches!(hook.mode, TestHookMode::PauseFill | TestHookMode::FailWaiter)
+                && matches!(
+                    hook.mode,
+                    TestHookMode::PauseFill
+                        | TestHookMode::FailWaiter
+                        | TestHookMode::WakeBeforeWait
+                )
             {
                 hook.waiter_seen = true;
             }
@@ -180,8 +263,13 @@ impl ReadCache {
                     hook.consumed = true;
                     Some(FillAction::FailAlloc)
                 }
+                TestHookMode::FailFrameAlloc => {
+                    hook.consumed = true;
+                    Some(FillAction::FailFrameAlloc)
+                }
                 TestHookMode::PauseFill => Some(FillAction::PauseFill),
                 TestHookMode::FailWaiter => Some(FillAction::FailWaiter),
+                TestHookMode::WakeBeforeWait => Some(FillAction::PauseFill),
                 _ => None,
             },
             _ => None,
@@ -193,7 +281,7 @@ impl ReadCache {
 #[cfg(feature = "page-cache-trace")]
 pub(super) fn resolve_fill(
     key: &PageKey,
-    fill: u64,
+    _fill: u64,
     plan: FillPlan,
 ) -> AlienResult<Option<LinuxErrno>> {
     let action = match plan.action {
@@ -203,9 +291,7 @@ pub(super) fn resolve_fill(
                     break;
                 }
                 if let Err(error) = basic::yield_now() {
-                    let mut state = super::CACHE.lock();
-                    state.hooks.finish_paused_fill(key, true);
-                    state.pages.complete(*key, fill, None);
+                    super::CACHE.lock().hooks.finish_paused_fill(key, true);
                     return Err(error);
                 }
             }
@@ -255,6 +341,39 @@ pub(super) fn wait_pause_mutation(key: &PageKey, fill_epoch: u64) -> AlienResult
     Ok(())
 }
 
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn pause_hit(key: &PageKey) -> AlienResult<()> {
+    let epoch = {
+        let state = super::CACHE.lock();
+        match state.hooks.pause_hit_epoch(key) {
+            Some(epoch) => epoch,
+            None => return Ok(()),
+        }
+    };
+    let mut attempts = 0usize;
+    loop {
+        let changed = {
+            let mut state = super::CACHE.lock();
+            if state.hooks.epoch != epoch {
+                state.hooks.finish_pause_hit(key);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            break;
+        }
+        if attempts >= PAUSE_YIELD_LIMIT {
+            super::CACHE.lock().hooks.finish_pause_hit(key);
+            break;
+        }
+        basic::yield_now()?;
+        attempts += 1;
+    }
+    Ok(())
+}
+
 #[cfg(not(feature = "page-cache-trace"))]
 impl ReadCache {
     pub(super) fn uncertain_identity(&self, _key: &PageKey) -> bool {
@@ -280,6 +399,77 @@ pub(super) fn resolve_fill(
 #[cfg(not(feature = "page-cache-trace"))]
 pub(super) fn wait_pause_mutation(_key: &PageKey, _fill_epoch: u64) -> basic::AlienResult<()> {
     Ok(())
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn pause_hit(_key: &PageKey) -> basic::AlienResult<()> {
+    Ok(())
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn should_fail_frame_alloc(plan: FillPlan) -> bool {
+    matches!(plan.action, Some(FillAction::FailFrameAlloc))
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn delay_before_wait(
+    key: &PageKey,
+    _ticket: &super::bookkeeping::WaitTicket,
+) -> AlienResult<bool> {
+    let active = {
+        let state = super::CACHE.lock();
+        state.hooks.delay_waiter_active(key)
+    };
+    if !active {
+        return Ok(false);
+    }
+    loop {
+        if super::CACHE.lock().hooks.wake_sent(key) {
+            break;
+        }
+        basic::yield_now()?;
+    }
+    super::CACHE.lock().hooks.finish_delay_waiter(key);
+    Ok(true)
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn note_wake_sent(key: &PageKey) {
+    super::CACHE.lock().hooks.finish_wake(key);
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn should_fail_frame_alloc(_plan: FillPlan) -> bool {
+    false
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn delay_before_wait(
+    _key: &PageKey,
+    _ticket: &super::bookkeeping::WaitTicket,
+) -> basic::AlienResult<bool> {
+    Ok(false)
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn note_wake_sent(_key: &PageKey) {}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn print_stats(stats: super::bookkeeping::CacheStats) {
+    basic::println!(
+        "VFS_PAGE_CACHE_STATS ready={} loading={} retired={} pinned={} resident_pages={} resident_bytes={} failed={} hits={} misses={} evictions={} invalidations={}",
+        stats.ready,
+        stats.loading,
+        stats.retired,
+        stats.pinned,
+        stats.resident_pages,
+        stats.resident_bytes,
+        stats.failed,
+        stats.hits,
+        stats.misses,
+        stats.evictions,
+        stats.invalidations
+    );
 }
 
 pub(super) struct TraceState {
