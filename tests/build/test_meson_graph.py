@@ -43,6 +43,14 @@ def test_meson_graph_configures_qemu_targets(tmp_path: Path):
     } <= names
     assert "qemu_kernel_smp_1" in names
     assert "qemu_disk_base" in names
+    assert {
+        "qemu_domains_normal",
+        "qemu_domain_trace_gvfs",
+        "qemu_domain_crash_gvirtio_mmio_block",
+        "k3_domains_shell",
+        "k3_domain_shell_write_gk3_sd",
+    } <= names
+    assert "qemu_domain_normal_gvfs" not in names
 
 
 def test_meson_graph_options_add_extra_harts_and_k3_variants(tmp_path: Path):

@@ -14,7 +14,6 @@ build_root = meson.project_build_root()
 src_root = join_paths(source_root, 'src')
 domains_root = join_paths(src_root, 'domains')
 domain_log = get_option('domain_log_level')
-cargo_lock = join_paths(build_root, 'cargo-adapter.lock')
 cargo_trace = join_paths(build_root, 'cargo-trace.jsonl')
 
 domain_input = files('src/domains/domain-list.toml')
@@ -172,22 +171,16 @@ domain_env = [
 ]
 domain_inputs = [domain_linker, domain_target_json]
 
+qemu_domain_outputs = []
+qemu_domain_artifacts = []
+qemu_domain_package_args = []
 trace_domain_found = false
 crash_domain_found = false
 foreach entry : domain_entries
   name = entry['name']
-  manifest = entry['manifest']
-  normal_output = 'qemu_domain_normal_g' + name
-  cargo_specs += [{
-    'name': normal_output,
-    'workdir': domains_root,
-    'target_dir': join_paths(build_root, 'cargo', 'qemu-domain-normal-' + domain_log.to_lower()),
-    'outputs': [normal_output],
-    'artifacts': ['g' + name],
-    'cargo_args': domain_cargo_args + ['--manifest-path', './' + manifest],
-    'env': domain_env,
-    'inputs': domain_inputs,
-  }]
+  qemu_domain_outputs += ['qemu_domain_normal_g' + name]
+  qemu_domain_artifacts += ['g' + name]
+  qemu_domain_package_args += ['-p', 'g' + name]
   if name == 'vfs'
     trace_domain_found = true
     cargo_specs += [{
@@ -197,8 +190,8 @@ foreach entry : domain_entries
       'outputs': ['qemu_domain_trace_gvfs'],
       'artifacts': ['gvfs'],
       'cargo_args': domain_cargo_args + [
-        '--manifest-path',
-        './' + manifest,
+        '-p',
+        'gvfs',
         '--features',
         'vfs/page-cache-trace',
       ],
@@ -215,8 +208,8 @@ foreach entry : domain_entries
       'outputs': ['qemu_domain_crash_gvirtio_mmio_block'],
       'artifacts': ['gvirtio_mmio_block'],
       'cargo_args': domain_cargo_args + [
-        '--manifest-path',
-        './' + manifest,
+        '-p',
+        'gvirtio_mmio_block',
         '--features',
         'crash',
       ],
@@ -225,6 +218,16 @@ foreach entry : domain_entries
     }]
   endif
 endforeach
+cargo_specs += [{
+  'name': 'qemu_domains_normal',
+  'workdir': domains_root,
+  'target_dir': join_paths(build_root, 'cargo', 'qemu-domain-normal-' + domain_log.to_lower()),
+  'outputs': qemu_domain_outputs,
+  'artifacts': qemu_domain_artifacts,
+  'cargo_args': domain_cargo_args + qemu_domain_package_args,
+  'env': domain_env,
+  'inputs': domain_inputs,
+}]
 
 if not trace_domain_found
   error('page-cache trace requires the vfs domain')
@@ -338,21 +341,17 @@ k3_domain_env = [
   'LOG=' + domain_log,
   'CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback',
 ]
+k3_domain_outputs = []
+k3_domain_artifacts = []
+k3_domain_package_args = []
 k3_sd_write_found = false
 foreach entry : domain_entries
   name = entry['name']
-  manifest = entry['manifest']
-  normal_output = 'k3_domain_shell_g' + name
-  cargo_specs += [{
-    'name': normal_output,
-    'workdir': domains_root,
-    'target_dir': join_paths(build_root, 'cargo', 'k3-domain-shell-' + domain_log.to_lower()),
-    'outputs': [normal_output],
-    'artifacts': ['g' + name],
-    'cargo_args': domain_cargo_args + ['--manifest-path', './' + manifest],
-    'env': k3_domain_env,
-    'inputs': domain_inputs,
-  }]
+  if entry['group'] == 'init' or name == 'loopback'
+    k3_domain_outputs += ['k3_domain_shell_g' + name]
+    k3_domain_artifacts += ['g' + name]
+    k3_domain_package_args += ['-p', 'g' + name]
+  endif
   if name == 'k3_sd'
     k3_sd_write_found = true
     cargo_specs += [{
@@ -362,8 +361,8 @@ foreach entry : domain_entries
       'outputs': ['k3_domain_shell_write_gk3_sd'],
       'artifacts': ['gk3_sd'],
       'cargo_args': domain_cargo_args + [
-        '--manifest-path',
-        './' + manifest,
+        '-p',
+        'gk3_sd',
         '--features',
         'write',
       ],
@@ -372,6 +371,16 @@ foreach entry : domain_entries
     }]
   endif
 endforeach
+cargo_specs += [{
+  'name': 'k3_domains_shell',
+  'workdir': domains_root,
+  'target_dir': join_paths(build_root, 'cargo', 'k3-domain-shell-' + domain_log.to_lower()),
+  'outputs': k3_domain_outputs,
+  'artifacts': k3_domain_artifacts,
+  'cargo_args': domain_cargo_args + k3_domain_package_args,
+  'env': k3_domain_env,
+  'inputs': domain_inputs,
+}]
 if not k3_sd_write_found
   error('K3 shell write variant requires the k3_sd domain')
 endif
@@ -468,8 +477,6 @@ foreach spec : cargo_specs
     spec['workdir'],
     '--target-dir',
     spec['target_dir'],
-    '--lock-file',
-    cargo_lock,
     '--trace-log',
     cargo_trace,
     '--input-file',
@@ -501,6 +508,17 @@ foreach spec : cargo_specs
       build_by_default: false,
     ),
   }
+endforeach
+foreach entry : domain_entries
+  name = entry['name']
+  cargo_targets += {
+    'qemu_domain_normal_g' + name: cargo_targets['qemu_domains_normal'],
+  }
+  if entry['group'] == 'init' or name == 'loopback'
+    cargo_targets += {
+      'k3_domain_shell_g' + name: cargo_targets['k3_domains_shell'],
+    }
+  endif
 endforeach
 
 # ---------------------------------------------------------------------------
@@ -975,8 +993,6 @@ foreach spec : k3_shell_kernel_specs
     src_root,
     '--target-dir',
     spec['target_dir'],
-    '--lock-file',
-    cargo_lock,
     '--trace-log',
     cargo_trace,
     '--input-file',
