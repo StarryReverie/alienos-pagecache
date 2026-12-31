@@ -2,7 +2,7 @@
 
 ## Stage name and start date
 
-Stage name: `parallel-cargo-build`. Opened on 2026-12-31. Status: Goal defined.
+Stage name: `parallel-cargo-build`. Opened on 2026-12-31. Status: Closed; see [summary.md](summary.md).
 
 ## Background and related stages
 
@@ -39,17 +39,19 @@ Out of scope:
 
 ## Acceptance criteria
 
-- [ ] `src/Cargo.toml` is the single workspace for kernel/domain-lib/domains/rvfs/user/base/tools packages; `src/domain-lib/Cargo.toml/Cargo.lock`, `src/domains/Cargo.toml/Cargo.lock`, and all 36 per-domain workspace manifests/lockfiles are removed from their live locations, while their original contents are preserved as checked-in `*.bak` files. The six excluded GUI app workspaces remain unchanged.
-- [ ] `src/Cargo.lock` is the canonical lockfile for the unified workspace, all build/test invocations use `--locked`, and the lockfile diff is reviewed so existing dependency versions are not unintentionally upgraded. `scripts/check-cargo-locks.sh` succeeds and reports the expected workspace count (7: main workspace plus six excluded GUI apps).
-- [ ] `cargo metadata --locked --format-version 1 --manifest-path src/Cargo.toml` succeeds and enumerates the unified workspace packages; no duplicate package names or nested workspace boundary errors remain.
-- [ ] Normal QEMU/K3 domain builds are grouped into Cargo invocations that select all required packages for a configuration in one command, allowing Cargo to parallelize across packages/dependencies. Trace (`vfs/page-cache-trace`), crash, and K3 SD-write feature variants use separate Cargo invocations and distinct target directories so feature unification cannot contaminate normal builds.
-- [ ] Distinct target directories can build concurrently without the global `build/cargo-adapter.lock`; the adapter still serializes invocations that share one target directory and preserves external-input reset/atomic export behavior. `CARGO_BUILD_JOBS=1` is no longer forced.
-- [ ] Meson target graph preserves existing artifact names and image outputs so downstream packaging and test images remain compatible. The QEMU `qemu-smp-{1,2,4,8}` and `qemu-trace-smp-{1,2,4,8}`, `qemu-crash-smp-2`, optional `qemu-models-smp-2`, and representative K3 `k3-diag-smp-1`, `k3-shell-smp-1`, and `k3-shell-write-smp-1` image builds succeed.
-- [ ] Domain template/generator and `domain` CLI create/build a new domain package recognized by the unified workspace and use `--locked`; generated package manifests do not create nested workspace roots. Build/test documentation records the unified workspace and backup restoration command.
-- [ ] Incremental build checks pass: unchanged build performs no compilation or image packaging; modifying one domain source rebuilds only the affected package/artifact; modifying a shared `domain-lib` source rebuilds affected packages; byte-identical exports preserve mtimes.
-- [ ] `tests/build` passes all updated build-system tests, including workspace/template checks, grouped target graph checks, adapter export/locking behavior, and manifest expectations. `scripts/check-cargo-locks.sh` passes.
-- [ ] `pytest tests/qemu -q --build-dir <fresh-build>` passes the full available QEMU suite (page-cache/scheduler/storage/domains/block/boot/apps including optional llama2 when models are present) using the unified workspace build. K3 hardware execution remains unverified if no board is available and is explicitly recorded.
+- [x] `src/Cargo.toml` is the single workspace for kernel/domain-lib/domains/rvfs/user/base/tools packages; `src/domain-lib/Cargo.toml/Cargo.lock`, `src/domains/Cargo.toml/Cargo.lock`, and all 36 per-domain workspace manifests/lockfiles are removed from their live locations, while their original contents are preserved as checked-in `*.bak` files. The six excluded GUI app workspaces remain unchanged.
+- [x] `src/Cargo.lock` is the canonical lockfile for the unified workspace, all build/test invocations use `--locked`, and the lockfile diff is reviewed so existing dependency versions are not unintentionally upgraded. `scripts/check-cargo-locks.sh` succeeds and reports the expected workspace count (7: main workspace plus six excluded GUI apps).
+- [x] `cargo metadata --locked --format-version 1 --manifest-path src/Cargo.toml` succeeds and enumerates the unified workspace packages; no duplicate package names or nested workspace boundary errors remain.
+- [x] Normal QEMU/K3 domain builds are grouped into Cargo invocations that select all required packages for a configuration in one command, allowing Cargo to parallelize across packages/dependencies. Trace (`vfs/page-cache-trace`), crash, and K3 SD-write feature variants use separate Cargo invocations and distinct target directories so feature unification cannot contaminate normal builds.
+- [x] Distinct target directories can build concurrently without the global `build/cargo-adapter.lock`; the adapter still serializes invocations that share one target directory and preserves external-input reset/atomic export behavior. `CARGO_BUILD_JOBS=1` is no longer forced.
+- [x] Meson target graph preserves existing artifact names and image outputs so downstream packaging and test images remain compatible. The QEMU `qemu-smp-{1,2,4,8}` and `qemu-trace-smp-{1,2,4,8}`, `qemu-crash-smp-2`, optional `qemu-models-smp-2`, and representative K3 `k3-diag-smp-1`, `k3-shell-smp-1`, and `k3-shell-write-smp-1` image builds succeed.
+- [x] Domain template/generator and `domain` CLI create/build a new domain package recognized by the unified workspace and use `--locked`; generated package manifests do not create nested workspace roots. Build/test documentation records the unified workspace and backup restoration command.
+- [x] Incremental build checks pass: unchanged build performs no compilation or image packaging; modifying one domain source rebuilds only the affected package/artifact; modifying a shared `domain-lib` source rebuilds affected packages; byte-identical exports preserve mtimes.
+- [x] `tests/build` passes all updated build-system tests, including grouped target graph checks, adapter export/per-target locking behavior, and manifest expectations. `scripts/check-cargo-locks.sh` passes.
+- [x] `pytest tests/qemu -q --build-dir <fresh-build>` passes the full available QEMU suite (page-cache/scheduler/storage/domains/block/boot/apps including optional llama2 when models are present) using the unified workspace build. K3 hardware execution remains unverified if no board is available and is explicitly recorded.
 
 ## Changes to the goal
 
 Initial goal recorded on 2026-12-31. Stage name changed from an implementation-specific workspace label to `parallel-cargo-build` so the stage record reflects the observable build-parallelism outcome; unified workspace is recorded as the implementation approach in [design.md](design.md).
+
+2026-12-31: Stage closed with all acceptance criteria verified, representative K3 image builds passing, and physical K3 board execution remaining unverified due unavailable hardware; see [summary.md](summary.md).
