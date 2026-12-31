@@ -22,6 +22,7 @@ enum TestHookMode {
     WakeBeforeWait,
     MemoryStats,
     Watermark,
+    WatermarkRelative,
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -82,6 +83,7 @@ fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64, usize)> {
         "beforewait" => TestHookMode::WakeBeforeWait,
         "memstats" => TestHookMode::MemoryStats,
         "watermark" => TestHookMode::Watermark,
+        "watermarkrel" => TestHookMode::WatermarkRelative,
         _ => return None,
     };
     let page = parts.next()?.strip_prefix('p')?.parse().ok()?;
@@ -107,6 +109,7 @@ pub(super) enum HookArm {
     SmallCache,
     MemoryStats,
     Watermark { low: usize, high: usize },
+    WatermarkRelative { low_below: usize, high_below: usize },
 }
 
 pub(super) struct Hooks {
@@ -146,6 +149,12 @@ impl Hooks {
                 return HookArm::Watermark {
                     low: page as usize,
                     high: extra,
+                }
+            }
+            TestHookMode::WatermarkRelative => {
+                return HookArm::WatermarkRelative {
+                    low_below: page as usize,
+                    high_below: extra,
                 }
             }
             _ => {}

@@ -986,7 +986,7 @@ impl PageCache {
         None
     }
 
-    pub fn begin_revoke_mapped_victim(&mut self) -> Option<(u64, Vec<MapTicket>)> {
+    pub fn begin_revoke_mapped_victim(&mut self) -> Option<u64> {
         let (seq, key) = self.mapped_victims.pop_first()?;
         let Some(entry) = self.entries.remove(&key) else {
             return None;
@@ -1001,12 +1001,11 @@ impl PageCache {
         }
         let generation = entry.generation;
         let page = entry.page.expect("ready entry has page");
-        let tickets: Vec<MapTicket> = self
+        let has_tickets = self
             .tickets
             .get(&generation)
-            .map(|set| set.iter().copied().collect())
-            .unwrap_or_default();
-        if tickets.is_empty() {
+            .map_or(false, |set| !set.is_empty());
+        if !has_tickets {
             self.entries.insert(
                 key,
                 LiveEntry {
@@ -1031,7 +1030,52 @@ impl PageCache {
             },
         );
         self.revoking.insert(generation);
-        Some((generation, tickets))
+        Some(generation)
+    }
+
+    pub fn take_revoke_ticket_batch(
+        &mut self,
+        generation: u64,
+        batch: &mut Vec<MapTicket>,
+        limit: usize,
+    ) -> bool {
+        batch.clear();
+        let Some(set) = self.tickets.get(&generation) else {
+            return false;
+        };
+        for ticket in set.iter().take(limit) {
+            batch.push(*ticket);
+        }
+        !batch.is_empty()
+    }
+
+    pub fn acknowledge_revoke_tickets(&mut self, generation: u64, acks: &[interface::RevokeAck]) {
+        let mut empty = false;
+        if let Some(set) = self.tickets.get_mut(&generation) {
+            for ack in acks {
+                if ack.status == interface::REVOKE_OK || ack.status == interface::REVOKE_MISSING
+                {
+                    set.remove(&ack.ticket);
+                }
+            }
+            empty = set.is_empty();
+        }
+        if empty {
+            self.tickets.remove(&generation);
+        }
+    }
+
+    pub fn revoke_tickets_empty(&self, generation: u64) -> bool {
+        self.tickets
+            .get(&generation)
+            .map_or(true, |set| set.is_empty())
+    }
+
+    pub fn note_mapped_pressure_release(&mut self, count: usize) {
+        self.pressure_releases = self.pressure_releases.saturating_add(count as u64);
+        self.mapped_pressure_releases = self
+            .mapped_pressure_releases
+            .saturating_add(count as u64);
     }
 
     pub fn finish_revoke_generation(&mut self, generation: u64) -> Option<Arc<CachedPage>> {

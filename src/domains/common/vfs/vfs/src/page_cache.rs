@@ -168,8 +168,17 @@ pub fn arm_test_hook(dentry: &Arc<dyn vfscore::dentry::VfsDentry>, path: &str) {
                 (Some(state.pages.stats()), Vec::new(), true, None)
             }
             hooks::HookArm::Watermark { low, high } => {
-                (None, Vec::new(), false, Some((low, high)))
+                (None, Vec::new(), false, Some((low, high, false)))
             }
+            hooks::HookArm::WatermarkRelative {
+                low_below,
+                high_below,
+            } => (
+                None,
+                Vec::new(),
+                false,
+                Some((low_below, high_below, true)),
+            ),
         }
     };
     drop(dropped);
@@ -179,11 +188,25 @@ pub fn arm_test_hook(dentry: &Arc<dyn vfscore::dentry::VfsDentry>, path: &str) {
     if memory {
         hooks::print_memory_stats(basic::frame_allocator_stats());
     }
-    if let Some((low, high)) = watermark {
-        let ok = basic::set_frame_watermarks(low, high);
-        hooks::print_watermark_result(ok, low, high);
-        if ok {
-            hooks::print_memory_stats(basic::frame_allocator_stats());
+    if let Some((first, second, relative)) = watermark {
+        if relative {
+            let stats = basic::frame_allocator_stats();
+            let (low, high) = if second < first && stats.free > first {
+                (stats.free - first, stats.free - second)
+            } else {
+                (0, 0)
+            };
+            let ok = low != 0 && basic::set_frame_watermarks(low, high);
+            hooks::print_watermark_result(ok, low, high);
+            if ok {
+                hooks::print_memory_stats(basic::frame_allocator_stats());
+            }
+        } else {
+            let ok = basic::set_frame_watermarks(first, second);
+            hooks::print_watermark_result(ok, first, second);
+            if ok {
+                hooks::print_memory_stats(basic::frame_allocator_stats());
+            }
         }
     }
 }
@@ -223,6 +246,20 @@ fn revoke_tickets(tickets: &[MapTicket]) -> AlienResult<()> {
     }
     let _ = REVOKE_OK;
     Ok(())
+}
+
+fn revoke_ticket_batch(tickets: &[MapTicket]) -> AlienResult<DVec<RevokeAck>> {
+    let task = task_domain().ok_or(LinuxErrno::EIO)?;
+    let Some(batch) = DVec::try_from_slice(tickets) else {
+        return Err(LinuxErrno::ENOMEM);
+    };
+    let acks: DVec<RevokeAck> = task.task_revoke_mappings(batch)?;
+    for ack in acks.iter() {
+        if ack.status == REVOKE_PENDING_FENCE {
+            return Err(LinuxErrno::EIO);
+        }
+    }
+    Ok(acks)
 }
 
 fn finish_revokes(generations: &[u64]) -> Vec<Arc<bookkeeping::CachedPage>> {
@@ -366,11 +403,11 @@ const MAX_RECLAIM_BATCH: usize = 32;
 
 pub fn reclaim_batch(max_frames: usize) -> AlienResult<interface::ReclaimBatchResult> {
     use interface::{
-        ReclaimBatchResult, RECLAIM_NO_VICTIMS, RECLAIM_PROGRESS, RECLAIM_REPLACEMENT_BUSY,
-        RECLAIM_TEMPORARILY_PINNED,
+        ReclaimBatchResult, RECLAIM_FENCE_ERROR, RECLAIM_NO_VICTIMS, RECLAIM_PROGRESS,
+        RECLAIM_REPLACEMENT_BUSY, RECLAIM_TEMPORARILY_PINNED,
     };
     let limit = max_frames.min(MAX_RECLAIM_BATCH);
-    let (dropped, reason) = {
+    let active_dropped = {
         let mut state = CACHE.lock();
         if state.admission == AdmissionPolicy::Replacing {
             return Ok(ReclaimBatchResult {
@@ -385,26 +422,107 @@ pub fn reclaim_batch(max_frames: usize) -> AlienResult<interface::ReclaimBatchRe
             });
         }
         state.reclaiming = true;
-        let dropped = state.pages.take_active_victims(limit);
-        let reason = if !dropped.is_empty() {
-            RECLAIM_PROGRESS
-        } else if state.pages.has_temporary_blockers() {
-            RECLAIM_TEMPORARILY_PINNED
-        } else {
-            RECLAIM_NO_VICTIMS
-        };
-        (dropped, reason)
+        state.pages.take_active_victims(limit)
     };
-    let freed = dropped.len();
-    drop(dropped);
-    {
-        let mut state = CACHE.lock();
-        state.reclaiming = false;
-    }
-    if freed > 0 {
+    if !active_dropped.is_empty() {
+        let freed = active_dropped.len();
+        drop(active_dropped);
+        CACHE.lock().reclaiming = false;
         basic::notify_reclaim_eligible();
+        return Ok(ReclaimBatchResult {
+            freed,
+            reason: RECLAIM_PROGRESS,
+        });
     }
-    Ok(ReclaimBatchResult { freed, reason })
+
+    let generation = {
+        let mut state = CACHE.lock();
+        match state.pages.begin_revoke_mapped_victim() {
+            Some(generation) => generation,
+            None => {
+                let reason = if state.pages.has_temporary_blockers() {
+                    RECLAIM_TEMPORARILY_PINNED
+                } else {
+                    RECLAIM_NO_VICTIMS
+                };
+                state.reclaiming = false;
+                return Ok(ReclaimBatchResult { freed: 0, reason });
+            }
+        }
+    };
+
+    let mut tickets = Vec::with_capacity(REVOKE_BATCH_SIZE);
+    let mut fence_error = false;
+    loop {
+        let has_tickets = {
+            let mut state = CACHE.lock();
+            state
+                .pages
+                .take_revoke_ticket_batch(generation, &mut tickets, REVOKE_BATCH_SIZE)
+        };
+        if !has_tickets {
+            let page = {
+                let mut state = CACHE.lock();
+                let page = state.pages.finish_revoke_generation(generation);
+                if page.is_some() {
+                    state.pages.note_mapped_pressure_release(1);
+                }
+                page
+            };
+            CACHE.lock().reclaiming = false;
+            if let Some(page) = page {
+                drop(page);
+                basic::notify_reclaim_eligible();
+                return Ok(ReclaimBatchResult {
+                    freed: 1,
+                    reason: RECLAIM_PROGRESS,
+                });
+            }
+            return Ok(ReclaimBatchResult {
+                freed: 0,
+                reason: RECLAIM_TEMPORARILY_PINNED,
+            });
+        }
+        match revoke_ticket_batch(&tickets) {
+            Ok(acks) => {
+                let page = {
+                    let mut state = CACHE.lock();
+                    state
+                        .pages
+                        .acknowledge_revoke_tickets(generation, acks.as_slice());
+                    if state.pages.revoke_tickets_empty(generation) {
+                        let page = state.pages.finish_revoke_generation(generation);
+                        if page.is_some() {
+                            state.pages.note_mapped_pressure_release(1);
+                        }
+                        page
+                    } else {
+                        None
+                    }
+                };
+                if let Some(page) = page {
+                    CACHE.lock().reclaiming = false;
+                    drop(page);
+                    basic::notify_reclaim_eligible();
+                    return Ok(ReclaimBatchResult {
+                        freed: 1,
+                        reason: RECLAIM_PROGRESS,
+                    });
+                }
+            }
+            Err(_) => {
+                CACHE.lock().pages.quarantine_generation(generation);
+                fence_error = true;
+                break;
+            }
+        }
+    }
+    CACHE.lock().reclaiming = false;
+    let _ = fence_error;
+    Ok(ReclaimBatchResult {
+        freed: 0,
+        reason: RECLAIM_FENCE_ERROR,
+    })
 }
 
 struct MapWaiterGuard {

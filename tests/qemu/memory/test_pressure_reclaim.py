@@ -43,3 +43,56 @@ def test_active_cache_reclaimed_for_anonymous_demand(qemu):
     assert cache_after["active_pressure_releases"] > cache_before["active_pressure_releases"]
     assert cache_after["pressure_releases"] > cache_before["pressure_releases"]
     assert cache_after["active_ready"] < cache_before["active_ready"]
+
+
+@pytest.mark.image("qemu-trace-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_mapped_cache_reclaimed_for_anonymous_demand(qemu):
+    pages = 300
+    anon_pages = 128
+    console = run_memory(
+        qemu,
+        f"mapped-pressure {pages} {anon_pages}",
+        "MEMORY_MAPPED_PRESSURE_OK",
+        timeout=60.0,
+    )
+    region = console.split("MEMORY_MAPPED_CHECK_BEGIN", 1)[1]
+    snapshots = memory_stats(region)
+    cache_snapshots = cache_stats(region)
+    assert len(snapshots) >= 2
+    assert len(cache_snapshots) >= 2
+    before, after = snapshots[:2]
+    cache_before, cache_after = cache_snapshots[:2]
+    assert cache_before["mapped_ready"] == pages
+    assert after["pressure_events"] > before["pressure_events"]
+    assert cache_after["mapped_pressure_releases"] > cache_before["mapped_pressure_releases"]
+    assert cache_after["pressure_releases"] > cache_before["pressure_releases"]
+    assert cache_after["mapped_ready"] < cache_before["mapped_ready"]
+
+
+@pytest.mark.image("qemu-trace-smp-2")
+@pytest.mark.default_suite
+@pytest.mark.memory_suite
+def test_mapped_alias_reclaimed_in_bounded_batches(qemu):
+    aliases = 40
+    console = run_memory(
+        qemu,
+        f"mapped-alias-pressure {aliases} 128",
+        "MEMORY_MAPPED_ALIAS_OK",
+        timeout=60.0,
+    )
+    region = console.split("MEMORY_MAPPED_ALIAS_CHECK_BEGIN", 1)[1]
+    snapshots = memory_stats(region)
+    cache_snapshots = cache_stats(region)
+    assert len(snapshots) >= 2
+    assert len(cache_snapshots) >= 2
+    before, after = snapshots[:2]
+    cache_before, cache_after = cache_snapshots[:2]
+    assert cache_before["mapped_ready"] == 1
+    assert after["pressure_events"] > before["pressure_events"]
+    assert cache_after["mapped_pressure_releases"] == (
+        cache_before["mapped_pressure_releases"] + 1
+    )
+    assert cache_after["quarantined"] == cache_before["quarantined"]
+    assert cache_after["mapped_ready"] == 0

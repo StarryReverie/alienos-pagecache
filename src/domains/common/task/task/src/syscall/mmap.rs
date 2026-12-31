@@ -225,6 +225,7 @@ fn unmap_pages(task: &Arc<crate::task::Task>, start: usize, end: usize) -> Alien
                 Some(PageSlot::Clearing { ticket, .. }) => {
                     tickets.push(ticket);
                     pages.push(va);
+                    need_fence = true;
                 }
                 Some(PageSlot::Pending { .. }) | Some(PageSlot::Private { .. }) => {
                     pages.push(va);
