@@ -578,6 +578,352 @@ fn run_capacity() -> io::Result<()> {
     Ok(())
 }
 
+
+extern "C" {
+    fn mmap(
+        addr: *mut u8,
+        length: usize,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        offset: i64,
+    ) -> *mut u8;
+    fn munmap(addr: *mut u8, length: usize) -> i32;
+}
+
+pub(crate) fn run_mmap_basic() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let path = unused_test_path("mmap-basic")?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE + 17)
+        .map(|index| ((index * 5) % 251) as u8)
+        .collect();
+    let writer = create_with(&path, &bytes)?;
+    drop(writer);
+    let file = File::open(&path)?;
+    let len = 2 * PAGE_SIZE;
+    let addr = unsafe { mmap(core::ptr::null_mut(), len, 1, 2, file.as_raw_fd(), 0) };
+    assert_ne!(addr as usize, usize::MAX);
+    println!("PAGE_CACHE_MMAP_BASIC_BEGIN");
+    let mapped = unsafe { core::slice::from_raw_parts(addr, len) };
+    assert_eq!(&mapped[..bytes.len()], &bytes[..]);
+    assert!(mapped[bytes.len()..].iter().all(|byte| *byte == 0));
+    assert_eq!(unsafe { munmap(addr, len) }, 0);
+    println!("PAGE_CACHE_MMAP_BASIC_OK");
+    Ok(())
+}
+
+
+pub(crate) fn run_mmap_lifecycle() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let path = unused_test_path("mmap-lifecycle")?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE).map(|index| ((index * 7) % 241) as u8).collect();
+    let writer = create_with(&path, &bytes)?;
+    drop(writer);
+    let file = File::open(&path)?;
+    let addr = unsafe { mmap(core::ptr::null_mut(), PAGE_SIZE, 1, 2, file.as_raw_fd(), 0) };
+    assert_ne!(addr as usize, usize::MAX);
+    drop(file);
+    println!("PAGE_CACHE_MMAP_LIFECYCLE_BEGIN");
+    let mapped = unsafe { core::slice::from_raw_parts(addr, PAGE_SIZE) };
+    assert_eq!(mapped, &bytes[..]);
+    assert_eq!(unsafe { munmap(addr, PAGE_SIZE) }, 0);
+
+    let file = File::open(&path)?;
+    let addr = unsafe { mmap(core::ptr::null_mut(), PAGE_SIZE, 1, 2, file.as_raw_fd(), 0) };
+    assert_ne!(addr as usize, usize::MAX);
+    let mapped = unsafe { core::slice::from_raw_parts(addr, PAGE_SIZE) };
+    assert_eq!(mapped, &bytes[..]);
+    assert_eq!(unsafe { munmap(addr, PAGE_SIZE) }, 0);
+    println!("PAGE_CACHE_MMAP_LIFECYCLE_OK");
+    Ok(())
+}
+
+
+fn map_file(file: &File, offset: i64, len: usize) -> *mut u8 {
+    use std::os::fd::AsRawFd;
+    let addr = unsafe { mmap(core::ptr::null_mut(), len, 1, 2, file.as_raw_fd(), offset) };
+    assert_ne!(addr as usize, usize::MAX);
+    addr
+}
+
+fn unmap(addr: *mut u8, len: usize) {
+    assert_eq!(unsafe { munmap(addr, len) }, 0);
+}
+
+fn check_mapping(addr: *mut u8, len: usize, expected: &[u8]) {
+    let mapped = unsafe { core::slice::from_raw_parts(addr, len) };
+    assert_eq!(mapped, expected);
+}
+
+extern "C" {
+    fn fork() -> i32;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+}
+
+pub(crate) fn run_mmap_sharing() -> io::Result<()> {
+    let bytes: Vec<u8> = (0..2 * PAGE_SIZE + 17)
+        .map(|index| ((index * 11) % 251) as u8)
+        .collect();
+    let fault_path = unused_test_path("mmap-share-fault")?;
+    let read_path = unused_test_path("mmap-share-read")?;
+    drop(create_with(&fault_path, &bytes)?);
+    drop(create_with(&read_path, &bytes)?);
+    let page1 = &bytes[PAGE_SIZE..2 * PAGE_SIZE];
+
+    println!("PAGE_CACHE_MMAP_SHARING_FAULT_BEGIN");
+    let mut fd = File::open(&fault_path)?;
+    fd.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    let fault_addr = map_file(&fd, PAGE_SIZE as i64, PAGE_SIZE);
+    check_mapping(fault_addr, PAGE_SIZE, page1);
+    assert_eq!(fd.stream_position()?, PAGE_SIZE as u64);
+    let mut readback = vec![0; PAGE_SIZE];
+    assert_eq!(fd.read(&mut readback)?, PAGE_SIZE);
+    assert_eq!(readback, page1);
+    assert_eq!(fd.stream_position()?, 2 * PAGE_SIZE as u64);
+    let pid = unsafe { fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        let child = File::open(&fault_path)?;
+        let addr = map_file(&child, PAGE_SIZE as i64, PAGE_SIZE);
+        check_mapping(addr, PAGE_SIZE, page1);
+        unmap(addr, PAGE_SIZE);
+        std::process::exit(0);
+    }
+    let mut status = 0;
+    assert_eq!(unsafe { waitpid(pid, &mut status, 0) }, pid);
+    assert_eq!(status, 0);
+    unmap(fault_addr, PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_SHARING_FAULT_END");
+
+    println!("PAGE_CACHE_MMAP_SHARING_READ_BEGIN");
+    let mut readback = vec![0; PAGE_SIZE];
+    let mut fd = File::open(&read_path)?;
+    fd.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    assert_eq!(fd.read(&mut readback)?, PAGE_SIZE);
+    assert_eq!(readback, page1);
+    let read_file = File::open(&read_path)?;
+    let read_addr = map_file(&read_file, PAGE_SIZE as i64, PAGE_SIZE);
+    check_mapping(read_addr, PAGE_SIZE, page1);
+    let pid = unsafe { fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        let child = File::open(&read_path)?;
+        let addr = map_file(&child, PAGE_SIZE as i64, PAGE_SIZE);
+        check_mapping(addr, PAGE_SIZE, page1);
+        unmap(addr, PAGE_SIZE);
+        std::process::exit(0);
+    }
+    let mut status = 0;
+    assert_eq!(unsafe { waitpid(pid, &mut status, 0) }, pid);
+    assert_eq!(status, 0);
+    unmap(read_addr, PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_SHARING_READ_END");
+    println!("PAGE_CACHE_MMAP_SHARING_OK");
+    Ok(())
+}
+
+pub(crate) fn run_mmap_partial() -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let path = unused_test_path("mmap-partial")?;
+    let bytes: Vec<u8> = (0..2 * PAGE_SIZE)
+        .map(|index| ((index * 13) % 239) as u8)
+        .collect();
+    drop(create_with(&path, &bytes)?);
+    let file = File::open(&path)?;
+    let addr = map_file(&file, 0, 2 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_PARTIAL_BEGIN");
+    check_mapping(addr, 2 * PAGE_SIZE, &bytes);
+    let second = unsafe { addr.add(PAGE_SIZE) };
+    unmap(second, PAGE_SIZE);
+    check_mapping(addr, PAGE_SIZE, &bytes[..PAGE_SIZE]);
+    let remap = unsafe { mmap(second, PAGE_SIZE, 1, 0x12, file.as_raw_fd(), PAGE_SIZE as i64) };
+    assert_eq!(remap, second);
+    check_mapping(second, PAGE_SIZE, &bytes[PAGE_SIZE..]);
+    unmap(addr, PAGE_SIZE);
+    unmap(second, PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_PARTIAL_OK");
+    Ok(())
+}
+
+fn fork_child_status<F: FnOnce()>(child: F) -> i32 {
+    let pid = unsafe { fork() };
+    assert!(pid >= 0);
+    if pid == 0 {
+        child();
+        std::process::exit(0);
+    }
+    let mut status = 0;
+    assert_eq!(unsafe { waitpid(pid, &mut status, 0) }, pid);
+    status
+}
+
+extern "C" {
+    fn mprotect(addr: *mut u8, len: usize, prot: i32) -> i32;
+}
+
+fn run_mmap_bounds() -> io::Result<()> {
+    let path = unused_test_path("mmap-bounds")?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE + 17)
+        .map(|index| ((index * 17) % 251) as u8)
+        .collect();
+    drop(create_with(&path, &bytes)?);
+    let file = File::open(&path)?;
+    let addr = map_file(&file, 0, 3 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_BOUNDS_BEGIN");
+    let mapped = unsafe { core::slice::from_raw_parts(addr, 2 * PAGE_SIZE) };
+    assert_eq!(&mapped[..bytes.len()], &bytes[..]);
+    assert!(mapped[bytes.len()..].iter().all(|byte| *byte == 0));
+
+    let eof_page = unsafe { addr.add(2 * PAGE_SIZE) };
+    let status = fork_child_status(|| {
+        unsafe {
+            let _ = core::ptr::read_volatile(eof_page);
+        }
+    });
+    assert_ne!(status, 0);
+    let mapped = unsafe { core::slice::from_raw_parts(addr, 2 * PAGE_SIZE) };
+    assert_eq!(&mapped[..bytes.len()], &bytes[..]);
+    unmap(addr, 3 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_BOUNDS_OK");
+    Ok(())
+}
+
+fn run_mmap_protect() -> io::Result<()> {
+    let path = unused_test_path("mmap-protect")?;
+    let bytes: Vec<u8> = (0..2 * PAGE_SIZE)
+        .map(|index| ((index * 19) % 247) as u8)
+        .collect();
+    drop(create_with(&path, &bytes)?);
+    let file = File::open(&path)?;
+    let addr = map_file(&file, 0, 2 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_PROTECT_BEGIN");
+    check_mapping(addr, 2 * PAGE_SIZE, &bytes);
+
+    let second = unsafe { addr.add(PAGE_SIZE) };
+    assert_eq!(unsafe { mprotect(second, PAGE_SIZE, 0) }, 0);
+    let status = fork_child_status(|| {
+        unsafe {
+            let _ = core::ptr::read_volatile(second);
+        }
+    });
+    assert_ne!(status, 0);
+    assert_eq!(unsafe { mprotect(second, PAGE_SIZE, 1) }, 0);
+    check_mapping(second, PAGE_SIZE, &bytes[PAGE_SIZE..]);
+
+    let status = fork_child_status(|| {
+        unsafe {
+            core::ptr::write_volatile(addr, b'X');
+        }
+    });
+    assert_ne!(status, 0);
+    check_mapping(addr, 2 * PAGE_SIZE, &bytes);
+    let mut file_check = vec![0; 2 * PAGE_SIZE];
+    let mut reader = File::open(&path)?;
+    assert_eq!(reader.read(&mut file_check)?, 2 * PAGE_SIZE);
+    assert_eq!(file_check, bytes);
+
+    assert_eq!(unsafe { mprotect(addr, PAGE_SIZE, 3) }, -1);
+    let replacement = unsafe {
+        use std::os::fd::AsRawFd;
+        mmap(addr, PAGE_SIZE, 1, 0x12, file.as_raw_fd(), 0)
+    };
+    assert_eq!(replacement as usize, usize::MAX);
+    check_mapping(addr, 2 * PAGE_SIZE, &bytes);
+    unmap(addr, 2 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_PROTECT_OK");
+    Ok(())
+}
+
+fn run_mmap_mutation() -> io::Result<()> {
+    let path = unused_test_path("mmap-mutation")?;
+    let bytes: Vec<u8> = (0..3 * PAGE_SIZE)
+        .map(|index| ((index * 23) % 241) as u8)
+        .collect();
+    let mut writer = create_with(&path, &bytes)?;
+    let file = File::open(&path)?;
+    let addr = map_file(&file, 0, 3 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_MUTATION_BEGIN");
+    check_mapping(addr, 3 * PAGE_SIZE, &bytes);
+
+    writer.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    writer.write_all(b"fresh")?;
+    let mut expected = bytes.clone();
+    expected[PAGE_SIZE..PAGE_SIZE + 5].copy_from_slice(b"fresh");
+    check_mapping(addr, 3 * PAGE_SIZE, &expected);
+
+    writer.set_len((PAGE_SIZE + 100) as u64)?;
+    let mapped = unsafe { core::slice::from_raw_parts(addr, 3 * PAGE_SIZE) };
+    assert_eq!(&mapped[..PAGE_SIZE + 100], &expected[..PAGE_SIZE + 100]);
+    assert!(mapped[PAGE_SIZE + 100..2 * PAGE_SIZE].iter().all(|byte| *byte == 0));
+    let past_eof = unsafe { addr.add(2 * PAGE_SIZE) };
+    let status = fork_child_status(|| {
+        unsafe {
+            let _ = core::ptr::read_volatile(past_eof);
+        }
+    });
+    assert_ne!(status, 0);
+    unmap(addr, 3 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_MUTATION_END");
+
+    let race_path = hook_test_path("mutate", 1)?;
+    let original: Vec<u8> = (0..2 * PAGE_SIZE).map(|index| (index % 227) as u8).collect();
+    let mut writer = create_with(&race_path, &original)?;
+    let file = File::open(&race_path)?;
+    let addr = map_file(&file, 0, 2 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_MUTATION_RACE_BEGIN");
+    let addr_num = addr as usize;
+    let handle = thread::spawn(move || {
+        let page = addr_num + PAGE_SIZE;
+        let second = unsafe { core::slice::from_raw_parts(page as *const u8, PAGE_SIZE) };
+        second.to_vec()
+    });
+    let start = Instant::now();
+    let mut yields = 0;
+    while start.elapsed().as_millis() < 20 && yields < 200_000 {
+        thread::yield_now();
+        yields += 1;
+    }
+    writer.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    writer.write_all(b"fresh")?;
+    let got = handle.join().unwrap();
+    let mut expected = original[PAGE_SIZE..].to_vec();
+    expected[..5].copy_from_slice(b"fresh");
+    assert_eq!(got, expected);
+    unmap(addr, 2 * PAGE_SIZE);
+    println!("PAGE_CACHE_MMAP_MUTATION_RACE_END");
+    println!("PAGE_CACHE_MMAP_MUTATION_OK");
+    Ok(())
+}
+
+fn run_mmap_pressure() -> io::Result<()> {
+    let pages = 2 * 256 + 8;
+    let len = pages * PAGE_SIZE;
+    let path = unused_test_path("mmap-pressure")?;
+    let bytes: Vec<u8> = (0..len)
+        .map(|index| ((index * 29) % 251) as u8)
+        .collect();
+    drop(create_with(&path, &bytes)?);
+    let file = File::open(&path)?;
+    let addr = map_file(&file, 0, len);
+    println!("PAGE_CACHE_MMAP_PRESSURE_BEGIN");
+    let _before = open_stats("/tests/cache-hook-stats-p0-0.bin")?;
+    for page in 0..pages {
+        let start = page * PAGE_SIZE;
+        let mapped = unsafe { core::slice::from_raw_parts(addr.add(start), PAGE_SIZE) };
+        assert_eq!(mapped, &bytes[start..start + PAGE_SIZE]);
+    }
+    let _forward = open_stats("/tests/cache-hook-stats-p0-1.bin")?;
+    for page in (0..pages).rev() {
+        let start = page * PAGE_SIZE;
+        let mapped = unsafe { core::slice::from_raw_parts(addr.add(start), PAGE_SIZE) };
+        assert_eq!(mapped, &bytes[start..start + PAGE_SIZE]);
+    }
+    let _after = open_stats("/tests/cache-hook-stats-p0-2.bin")?;
+    unmap(addr, len);
+    println!("PAGE_CACHE_MMAP_PRESSURE_OK");
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("basic") => run_basic(),
@@ -597,6 +943,14 @@ fn main() -> io::Result<()> {
         Some("retired") => run_retired(),
         Some("stats") => run_stats(),
         Some("capacity") => run_capacity(),
+        Some("mmap-basic") => run_mmap_basic(),
+        Some("mmap-lifecycle") => run_mmap_lifecycle(),
+        Some("mmap-sharing") => run_mmap_sharing(),
+        Some("mmap-partial") => run_mmap_partial(),
+        Some("mmap-bounds") => run_mmap_bounds(),
+        Some("mmap-protect") => run_mmap_protect(),
+        Some("mmap-mutation") => run_mmap_mutation(),
+        Some("mmap-pressure") => run_mmap_pressure(),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "usage: page-cache <basic|offset|reuse|mutation|large|concurrent|pressure|fail-io|fail-alloc|failure|beforewait|mutate|namespace|identity|retired|stats|capacity>",

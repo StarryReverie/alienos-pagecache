@@ -41,16 +41,17 @@ pub fn sys_mmap(
     let prot = ProtFlags::from_bits_truncate(prot as _);
     let _ty = MMapType::try_from((flags as u32 & MMAP_TYPE_MASK) as u8)
         .map_err(|_| AlienError::EINVAL)?;
+    let raw_flags = flags;
     let flags = MMapFlags::from_bits_truncate(flags as u32);
 
     if flags.contains(MMapFlags::MAP_ANONYMOUS) && offset != 0 {
         return Err(AlienError::EINVAL);
     }
     info!(
-        "mmap: start: {:#x}, len: {:#x}, prot: {:?}, flags: {:?}, fd: {}, offset: {:#x}",
-        addr, len, prot, flags, fd, offset
+        "mmap: start: {:#x}, len: {:#x}, prot: {:?}, flags: {:#x}, fd: {}, offset: {:#x}",
+        addr, len, prot, raw_flags, fd, offset
     );
-    let res = task_domain.do_mmap(addr, len, prot.bits(), flags.bits(), fd, offset);
+    let res = task_domain.do_mmap(addr, len, prot.bits(), raw_flags as u32, fd, offset);
     info!("mmap: res: {:#x?}", res);
     res
 }

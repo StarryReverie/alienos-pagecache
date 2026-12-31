@@ -62,7 +62,7 @@ pub fn futex(
     match futex_op {
         FutexOp::FutexWaitPrivate | FutexOp::FutexWait => {
             let u_value = task
-                .address_space
+                .address_space.vm
                 .lock()
                 .read_value_atomic(VirtAddr::from(uaddr))
                 .unwrap();
@@ -80,7 +80,7 @@ pub fn futex(
         }
         FutexOp::FutexCmpRequeuePiPrivate => {
             let u_value = task
-                .address_space
+                .address_space.vm
                 .lock()
                 .read_value_atomic(VirtAddr::from(uaddr))
                 .unwrap();
@@ -107,7 +107,7 @@ pub fn futex(
         FutexOp::FutexWaitBitsetPrivate => {
             let bitset = val3;
             let u_value = task
-                .address_space
+                .address_space.vm
                 .lock()
                 .read_value_atomic(VirtAddr::from(uaddr))
                 .unwrap();

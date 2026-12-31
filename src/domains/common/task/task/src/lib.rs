@@ -21,12 +21,12 @@ use core::ops::Range;
 use basic::{println, AlienError, AlienResult};
 use interface::{
     define_unwind_for_TaskDomain, Basic, DomainType, InodeID, MapTicket, RevokeAck, TaskDomain,
-    TmpHeapInfo,
+    TmpHeapInfo, REVOKE_MISSING,
 };
 use memory_addr::VirtAddr;
 use shared_heap::{DBox, DVec};
 
-use crate::{processor::current_task, vfs_shim::ShimFile};
+use crate::{processor::current_task, resource::AddressSpace, vfs_shim::ShimFile};
 
 #[derive(Debug)]
 pub struct TaskDomainImpl {}
@@ -266,11 +266,25 @@ impl TaskDomain for TaskDomainImpl {
     fn do_mprotect(&self, addr: usize, len: usize, prot: u32) -> AlienResult<isize> {
         syscall::mmap::do_mprotect(addr, len, prot)
     }
-    fn do_load_page_fault(&self, addr: usize, _write: bool) -> AlienResult<()> {
-        syscall::mmap::do_load_page_fault(addr)
+    fn do_load_page_fault(&self, addr: usize, write: bool) -> AlienResult<()> {
+        syscall::mmap::do_load_page_fault(addr, write)
     }
-    fn task_revoke_mappings(&self, _tickets: DVec<MapTicket>) -> AlienResult<DVec<RevokeAck>> {
-        Err(AlienError::ENOSYS)
+    fn task_revoke_mappings(&self, tickets: DVec<MapTicket>) -> AlienResult<DVec<RevokeAck>> {
+        let Some(mut acks) = DVec::<RevokeAck>::try_new_uninit(tickets.len()) else {
+            return Err(AlienError::ENOMEM);
+        };
+        for (index, ticket) in tickets.as_slice().iter().enumerate() {
+            let status = if let Some(space) = AddressSpace::lookup(ticket.space_id) {
+                space.revoke_ticket(*ticket)
+            } else {
+                REVOKE_MISSING
+            };
+            acks[index] = RevokeAck {
+                ticket: *ticket,
+                status,
+            };
+        }
+        Ok(acks)
     }
     fn do_futex(
         &self,

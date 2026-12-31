@@ -4,7 +4,10 @@ use basic::{
     constants::{io::OpenFlags, AT_FDCWD},
     AlienError, AlienResult,
 };
-use interface::{InodeID, VfsDomain, VFS_ROOT_ID, VFS_STDIN_ID, VFS_STDOUT_ID};
+use interface::{
+    InodeID, MapAcquireOutcome, MapRequest, MapTicket, VfsDomain, VFS_ROOT_ID, VFS_STDIN_ID,
+    VFS_STDOUT_ID,
+};
 use shared_heap::{DBox, DVec};
 use spin::{Lazy, Once};
 use vfscore::utils::VfsFileStat;
@@ -48,6 +51,33 @@ impl ShimFile {
     ) -> AlienResult<(DVec<u8>, usize)> {
         let res = VFS_DOMAIN.get().unwrap().vfs_read_at(self.id, offset, buf);
         res
+    }
+
+    pub(crate) fn map_acquire(
+        &self,
+        offset: u64,
+        req: MapRequest,
+    ) -> AlienResult<MapAcquireOutcome> {
+        VFS_DOMAIN
+            .get()
+            .unwrap()
+            .vfs_map_acquire(self.id, offset, req)
+    }
+
+    pub(crate) fn get_size(&self) -> AlienResult<u64> {
+        Ok(self.get_attr()?.st_size)
+    }
+
+    pub(crate) fn inode_type(&self) -> AlienResult<vfscore::utils::VfsNodeType> {
+        VFS_DOMAIN.get().unwrap().vfs_inode_type(self.id)
+    }
+}
+
+pub(crate) fn map_release(ticket: MapTicket) -> AlienResult<()> {
+    if let Some(vfs) = VFS_DOMAIN.get() {
+        vfs.vfs_map_release(ticket)
+    } else {
+        Ok(())
     }
 }
 

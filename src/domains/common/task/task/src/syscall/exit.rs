@@ -33,7 +33,7 @@ pub fn do_exit(exit_code: i32) -> AlienResult<isize> {
     // let tid = task.tid();
     // println_color!(31,"[{}] exit wake futex on {:#x}",tid, clear_child_tid);
     if clear_child_tid != 0 {
-        task.address_space
+        task.address_space.vm
             .lock()
             .write_val(VirtAddr::from(clear_child_tid), &0u32)
             .unwrap();

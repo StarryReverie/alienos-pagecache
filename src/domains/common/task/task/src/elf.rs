@@ -1,5 +1,6 @@
 use alloc::{
     boxed::Box,
+    collections::BTreeSet,
     string::{String, ToString},
     vec,
     vec::Vec,
@@ -94,7 +95,7 @@ pub struct VmmPageAllocator;
 
 impl PagingIf<Rv64PTE> for VmmPageAllocator {
     fn alloc_frame() -> Option<Box<dyn NotLeafPage<Rv64PTE>>> {
-        let frame = FrameTracker::new(1);
+        let frame = FrameTracker::try_new(1)?;
         Some(Box::new(FrameTrackerWrapper(frame)))
     }
 }
@@ -464,7 +465,10 @@ pub fn build_vm_space(elf: &[u8], args: &mut Vec<String>, name: &str) -> AlienRe
     })
 }
 
-pub fn clone_vm_space(vm_space: &VmSpace<VmmPageAllocator>) -> VmSpace<VmmPageAllocator> {
+pub fn clone_vm_space(
+    vm_space: &VmSpace<VmmPageAllocator>,
+    skip_pages: &BTreeSet<usize>,
+) -> VmSpace<VmmPageAllocator> {
     let mut space = VmSpace::new();
     let trampoline_frame = FrameTracker::create_trampoline();
     let trampoline_frame_virt_addr = trampoline_frame.start_virt_addr().as_usize();
@@ -481,6 +485,8 @@ pub fn clone_vm_space(vm_space: &VmSpace<VmmPageAllocator>) -> VmSpace<VmmPageAl
                     vec![Box::new(FrameTrackerWrapper(trampoline_frame))],
                 );
                 space.map(VmAreaType::VmArea(trampoline_area)).unwrap();
+            } else if skip_pages.contains(&start) {
+                // Borrowed cache mappings are faulted independently in the child.
             } else {
                 let mut phy_frames: Vec<Box<dyn PhysPage>> = vec![];
                 for _ in 0..size / FRAME_SIZE {
