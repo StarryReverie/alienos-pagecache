@@ -37,7 +37,7 @@ Closed on 2026-12-31 on branch `meson-build-and-test` with the QEMU suite verifi
 
 ## Retired legacy helpers
 
-The obsolete manual helper targets `src/Makefile`, `src/user/apps/Makefile`, `src/user/capps/Makefile`, and `src/user/musl/Makefile` were removed rather than retained as stale files. `src/user/capps/models/README.md` now documents the `meson compile -C build qemu-models-smp-2` workflow. Stale-command cleanup follows the [stale cleanup rule](../../rules/stale-cleanup.md).
+The obsolete manual helper targets `src/Makefile`, `src/user/apps/Makefile`, `src/user/capps/Makefile`, and `src/user/musl/Makefile` were removed rather than retained as stale files. `src/user/capps/models/README.md` now documents the `meson compile -C build qemu-models-smp-2` workflow. Stale-command cleanup follows the [documentation rule](../../rules/documentation.md).
 
 ## Open issues and follow-up work
 

@@ -43,7 +43,7 @@ Normal production builds compile these hooks out. All page-cache scenarios share
 
 ## Verification
 
-Follow the [RISC-V integration testing rule](../../rules/riscv-integration-testing.md). Runtime acceptance uses only guest file syscalls through the real VFS and FAT domains.
+Follow the [testing rule](../../rules/testing.md). Runtime acceptance uses only guest file syscalls through the real VFS and FAT domains.
 
 2026-12-31 correction: the legacy `scripts/qemu` commands recorded in this historical design were retired by the Meson and pytest migration. Current QEMU, K3, and build-behavior test commands and node mappings are recorded in [tests/README.md](../../../../tests/README.md).
 

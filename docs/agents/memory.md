@@ -4,7 +4,7 @@ Last updated on 2026-12-31.
 
 ## Active stage
 
-None. The [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) on branch `meson-build-and-test` with K3 hardware execution unverified; branch merge is pending and has not been performed. The previous [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main` at `942147b`.
+None. The [Meson builds and pytest integration tests](records/2026-12-31-meson-build-and-test/goal.md) stage is [closed](records/2026-12-31-meson-build-and-test/summary.md) and merged into `main` at `3abf446` with K3 hardware execution unverified; the stage branch and earlier merged branches were removed. The previous [VFS read page cache](records/2026-12-30-vfs-read-page-cache/goal.md) stage is merged into `main` at `942147b`.
 
 Stage commits:
 
@@ -31,7 +31,7 @@ Stage commits:
 - No K3 board/ostool hardware was available; all K3 board scenarios are collected and fixture/harness-tested, but real board execution, full K3 hart matrix builds, PCIe option builds, and NVMe hardware validation remain unverified.
 - Optional llama2 model files are untracked external assets; the test skips when absent and passed locally when present.
 - Full clean-build byte reproducibility across two complete independent build directories was not measured; packaging helper determinism and selected incremental measurements were verified.
-- Old QEMU and K3 shell/Python entry points are retired; `src/Makefile` and the obsolete helper Makefiles under `src/user/{apps,capps,musl}/` were removed, and the model README now documents the Meson model disk (`qemu-models-smp-2`). `tests/support/pty.py` and `tests/support/ostool.py` remain as focused transport helpers. Proactive stale cleanup is recorded in the [stale cleanup rule](rules/stale-cleanup.md).
+- Old QEMU and K3 shell/Python entry points are retired; `src/Makefile` and the obsolete helper Makefiles under `src/user/{apps,capps,musl}/` were removed, and the model README now documents the Meson model disk (`qemu-models-smp-2`). `tests/support/pty.py` and `tests/support/ostool.py` remain as focused transport helpers. Proactive stale cleanup is recorded in the [documentation](rules/documentation.md) and [maintenance](rules/maintenance.md) rules.
 - The VFS page-cache stage's deferred items remain: sleeping waiter queue, full FAT FsDomain replacement fencing (unsupported by TCB), full open-unlinked/atomic replace semantics, and external llama2 model assets.
 
 ## Next stage and long-term direction

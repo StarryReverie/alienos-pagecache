@@ -1,4 +1,4 @@
-# RISC-V integration testing
+# Testing
 
 ## Scope
 

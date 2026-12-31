@@ -1,10 +1,10 @@
-# Cross-domain interactions
+# AlienOS design
 
 ## Scope
 
 Apply this rule when changing a domain interface, its callers, or its implementation.
 
-## Isolation and ownership
+## Cross-domain isolation and ownership
 
 Each domain owns its private heap. A reference, raw pointer, or slice into that heap must never give another domain direct access to it. Passing an address through an interface does not change which domain owns the allocation.
 
