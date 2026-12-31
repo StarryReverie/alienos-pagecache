@@ -83,7 +83,12 @@ tests/qemu/
               test_pressure,test_fail_io,test_fail_alloc,test_fail_waiter,
               test_mutation_race,test_namespace_coherence,
               test_uncertain_identity,test_retired_page,test_cache_stats,
-              test_capacity_bypass,test_wake_before_wait,test_waiter_smp}.py
+              test_capacity_bypass,test_wake_before_wait,test_waiter_smp,
+              test_mmap_basic,test_mmap_sharing,test_mmap_partial_unmap,
+              test_mmap_lifecycle,test_mmap_bounds,test_mmap_protection,
+              test_mmap_mutation,test_mmap_pressure,test_mmap_waiter,
+              test_mmap_smp_alias,test_mmap_failure,
+              test_mmap_replacement}.py
   storage/{test_fat_identity,test_fat_write_readback}.py
   domains/{test_vfs_domain_load,test_reject_fs_domain_replace,
            test_block_domain_replace}.py
