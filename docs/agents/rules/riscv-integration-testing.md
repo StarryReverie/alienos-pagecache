@@ -14,7 +14,7 @@ White-box checks can help diagnose implementation behavior. A test that imports 
 
 ## How to check compliance
 
-Provide a checked-in test program and a repeatable runner, such as [the QEMU regression runner](../../../scripts/qemu/test.py). Require the guest to report success only after all assertions pass, and make failures visible to the runner. Record the command, target, and results in the stage summary. Match each acceptance claim to the production behavior the scenario exercised.
+Provide a checked-in test program and a repeatable runner, such as [the QEMU pytest suite](../../../tests/README.md). Require the guest to report success only after all assertions pass, and make failures visible to the runner. Record the command, target, and results in the stage summary. Match each acceptance claim to the production behavior the scenario exercised.
 
 ## Source or confirmation
 

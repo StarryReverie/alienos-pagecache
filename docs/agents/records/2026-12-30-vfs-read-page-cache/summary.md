@@ -18,6 +18,8 @@ Closed on 2026-12-31 with all goal acceptance criteria exercised through the RIS
 
 Recorded QEMU runner results:
 
+2026-12-31 correction: the legacy `scripts/qemu/test.py` commands below were retired by the Meson and pytest migration; current commands and legacy-to-node mappings are recorded in [tests/README.md](../../../../tests/README.md).
+
 - `scripts/qemu/test.py --build page-cache-suite` — PASS, 9 scenarios (`page-cache`, `page-cache-concurrent`, `page-cache-pressure`, `page-cache-fail-io`, `page-cache-fail-alloc`, `page-cache-failure`, `page-cache-mutate`, `page-cache-namespace`, `page-cache-identity`).
 - `scripts/qemu/test.py --build all` — PASS, 17 scenarios at the time of the run (SMP 1/2/4/8, disk-load, fat-write, fat-identity, the 8 page-cache scenarios then present, blk-crash, block-swap). The later `hello` and pressure scenario entries were validated individually by `page-cache-suite` and `compat`; production code was unchanged after that run.
 - `scripts/qemu/test.py --no-build compat` — PASS, `hello` and `llama2`.

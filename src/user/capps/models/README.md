@@ -1,19 +1,29 @@
-# 测试模型
+# Test models
 
-模型文件不纳入版本库。构建镜像前把 llama2.c 的 checkpoint 和 tokenizer
-放到本目录，文件名固定为：
+Model files are not committed to the repository. Before building the model
+image, place the llama2.c checkpoint and tokenizer in this directory with the
+fixed names:
 
 ```text
-models/model.bin    stories260K.bin
-models/tok512.bin   tok512.bin
+stories260K.bin    checkpoint
+tok512.bin         tokenizer
 ```
 
-下载地址：
+Download URLs:
 
 ```text
 https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K/stories260K.bin
 https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K/tok512.bin
 ```
 
-`build-qemu.sh` 在文件存在时会自动把它们复制到 FAT 根目录；不存在时镜像
-仍然可以构建，只是不能运行 llama2。
+`scripts/download-models.sh` downloads both files here. After both files are
+present, run:
+
+```sh
+meson setup build
+meson compile -C build qemu-models-smp-2
+```
+
+The files are explicitly packed into the model FAT disk used by
+`qemu-models-smp-2`. Without them, the ordinary images still build and the
+llama2 test reports a skip.
