@@ -131,6 +131,10 @@ def test_manifest_lists_qemu_targets(tmp_path: Path):
     assert "qemu-smp-1" in manifest["qemu"]
     assert "qemu-smp-12" in manifest["qemu"]
     assert manifest["qemu"]["qemu-trace-smp-2"]["initramfs"] == "qemu_initramfs_trace.cpio.gz"
+    assert manifest["qemu"]["qemu-trace-smp-2"]["memory_mb"] == 2048
+    assert manifest["qemu"]["qemu-trace-lowmem-smp-2"]["memory_mb"] == 256
+    assert manifest["qemu"]["qemu-trace-lowmem-smp-2"]["initramfs"] == "qemu_initramfs_trace.cpio.gz"
+    assert manifest["qemu"]["qemu-trace-pressure-smp-2"]["disk"] == "qemu_disk_pressure.img"
     assert manifest["qemu"]["qemu-trace-smp-1"]["initramfs"] == "qemu_initramfs_trace.cpio.gz"
     assert manifest["qemu"]["qemu-crash-smp-2"]["initramfs"] == "qemu_initramfs_crash.cpio.gz"
     assert manifest["qemu"]["qemu-models-smp-2"]["disk"] == "qemu_disk_models.img"

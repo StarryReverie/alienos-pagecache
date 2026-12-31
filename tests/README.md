@@ -2,9 +2,13 @@
 
 The integration tests use `tests/<platform>/<category>/test_<behavior>.py`.
 Image targets describe build configuration (`qemu-smp-4`, `qemu-trace-smp-2`,
-`k3-shell-smp-16`); trace aliases exist for each configured QEMU hart count and
-reuse the corresponding kernel artifact and trace initramfs. pytest node names
-and files describe behavior.
+`qemu-trace-lowmem-smp-2`, `k3-shell-smp-16`); trace aliases exist for each
+configured QEMU hart count and reuse the corresponding kernel artifact and
+trace initramfs. The manifest also records each QEMU target's `memory_mb`;
+`qemu-trace-lowmem-smp-2` uses a 256 MB profile and `qemu-trace-pressure-smp-2`
+uses the same 256 MB profile with the larger `qemu_disk_pressure.img` FAT disk
+for pressure testing. pytest
+node names and files describe behavior.
 
 ## Cargo workspace
 
@@ -68,6 +72,7 @@ Markers:
 - `image(target)`: named Meson image target required by the test.
 - `default_suite`: legacy default coverage group.
 - `page_cache_suite`: page-cache test directory coverage.
+- `memory_suite`: physical memory pressure and frame accounting coverage.
 - `compat`: C runtime and model compatibility group.
 - `requires_models`: skips when optional model assets are absent.
 - `requires_sd_write`: skips unless `--allow-sd-write` is given.
@@ -78,6 +83,7 @@ Markers:
 tests/qemu/
   boot/test_shell_boot.py
   smp/test_hart_startup.py
+  memory/{test_frame_accounting,test_pressure_reclaim}.py
   page_cache/{test_basic_read,test_offset_semantics,test_cache_reuse,
               test_mutation,test_large_read,test_concurrent_fill,
               test_pressure,test_fail_io,test_fail_alloc,test_fail_waiter,
@@ -91,7 +97,7 @@ tests/qemu/
               test_mmap_replacement}.py
   storage/{test_fat_identity,test_fat_write_readback}.py
   domains/{test_vfs_domain_load,test_reject_fs_domain_replace,
-           test_block_domain_replace}.py
+           test_block_domain_replace,test_vfs_replace_during_reclaim}.py
   block/test_read_crash_recovery.py
   apps/{test_hello_runtime,test_llama2_model_load}.py
 ```

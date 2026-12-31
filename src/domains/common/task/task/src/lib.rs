@@ -21,7 +21,7 @@ use core::ops::Range;
 use basic::{println, AlienError, AlienResult};
 use interface::{
     define_unwind_for_TaskDomain, Basic, DomainType, InodeID, MapTicket, RevokeAck, TaskDomain,
-    TmpHeapInfo, REVOKE_MISSING,
+    TmpHeapInfo, REVOKE_MISSING, REVOKE_OK,
 };
 use memory_addr::VirtAddr;
 use shared_heap::{DBox, DVec};
@@ -273,16 +273,38 @@ impl TaskDomain for TaskDomainImpl {
         let Some(mut acks) = DVec::<RevokeAck>::try_new_uninit(tickets.len()) else {
             return Err(AlienError::ENOMEM);
         };
+        let mut needs_fence = false;
         for (index, ticket) in tickets.as_slice().iter().enumerate() {
-            let status = if let Some(space) = AddressSpace::lookup(ticket.space_id) {
-                space.revoke_ticket(*ticket)
+            let (status, fence) = if let Some(space) = AddressSpace::lookup(ticket.space_id) {
+                space.stage_revoke_ticket(*ticket)
             } else {
-                REVOKE_MISSING
+                (REVOKE_MISSING, false)
             };
+            needs_fence |= fence;
             acks[index] = RevokeAck {
                 ticket: *ticket,
                 status,
             };
+        }
+        if !needs_fence {
+            return Ok(acks);
+        }
+        if basic::fence_all_harts().is_err() {
+            for (index, ticket) in tickets.as_slice().iter().enumerate() {
+                if acks[index].status == REVOKE_OK {
+                    if let Some(space) = AddressSpace::lookup(ticket.space_id) {
+                        acks[index].status = space.revoke_failure_status(*ticket);
+                    }
+                }
+            }
+            return Ok(acks);
+        }
+        for (index, ticket) in tickets.as_slice().iter().enumerate() {
+            if acks[index].status == REVOKE_OK {
+                if let Some(space) = AddressSpace::lookup(ticket.space_id) {
+                    space.finish_revoke_ticket(*ticket);
+                }
+            }
         }
         Ok(acks)
     }

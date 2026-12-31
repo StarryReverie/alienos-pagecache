@@ -74,6 +74,9 @@ def pytest_configure(config):
     config.addinivalue_line(
         "markers", "page_cache_suite: page-cache test directory coverage group"
     )
+    config.addinivalue_line(
+        "markers", "memory_suite: physical memory pressure and frame accounting coverage group"
+    )
     config.addinivalue_line("markers", "compat: C runtime and model compatibility group")
     config.addinivalue_line(
         "markers", "requires_models: test needs optional model assets and skips when absent"

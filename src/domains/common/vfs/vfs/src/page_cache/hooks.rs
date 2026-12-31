@@ -20,6 +20,17 @@ enum TestHookMode {
     SmallCache,
     FailFrameAlloc,
     WakeBeforeWait,
+    MemoryStats,
+    Watermark,
+    WatermarkRelative,
+    ReclaimPause,
+    ReclaimRelease,
+    ReclaimWait,
+    ReclaimDone,
+    MappedRevokePause,
+    MappedRevokeRelease,
+    MappedRevokeWait,
+    RevokeFail,
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -61,9 +72,10 @@ pub(super) struct FillPlan {
 const HOOK_PREFIX: &str = "cache-hook-";
 
 #[cfg(feature = "page-cache-trace")]
-fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64)> {
+fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64, usize)> {
     let name = path.rsplit('/').next()?;
     let rest = name.strip_prefix(HOOK_PREFIX)?;
+    let rest = rest.strip_suffix(".bin").unwrap_or(rest);
     let mut parts = rest.split('-');
     let mode = match parts.next()? {
         "identity" => TestHookMode::UnstableIdentity,
@@ -77,10 +89,22 @@ fn parse_test_hook_path(path: &str) -> Option<(TestHookMode, u64)> {
         "cap1" => TestHookMode::SmallCache,
         "frame" => TestHookMode::FailFrameAlloc,
         "beforewait" => TestHookMode::WakeBeforeWait,
+        "memstats" => TestHookMode::MemoryStats,
+        "watermark" => TestHookMode::Watermark,
+        "watermarkrel" => TestHookMode::WatermarkRelative,
+        "reclaimpause" => TestHookMode::ReclaimPause,
+        "reclaimrelease" => TestHookMode::ReclaimRelease,
+        "reclaimwait" => TestHookMode::ReclaimWait,
+        "reclaimdone" => TestHookMode::ReclaimDone,
+        "mappedpause" => TestHookMode::MappedRevokePause,
+        "mappedrelease" => TestHookMode::MappedRevokeRelease,
+        "mappedwait" => TestHookMode::MappedRevokeWait,
+        "revokefail" => TestHookMode::RevokeFail,
         _ => return None,
     };
     let page = parts.next()?.strip_prefix('p')?.parse().ok()?;
-    Some((mode, page))
+    let extra = parts.next().and_then(|value| value.parse().ok()).unwrap_or(0);
+    Some((mode, page, extra))
 }
 
 #[cfg(feature = "page-cache-trace")]
@@ -99,6 +123,12 @@ pub(super) enum HookArm {
     None,
     Stats,
     SmallCache,
+    MemoryStats,
+    Watermark { low: usize, high: usize },
+    WatermarkRelative { low_below: usize, high_below: usize },
+    ReclaimWait,
+    ReclaimDone,
+    MappedRevokeWait,
 }
 
 pub(super) struct Hooks {
@@ -106,6 +136,20 @@ pub(super) struct Hooks {
     hooks: BTreeMap<FileIdentity, TestHook>,
     #[cfg(feature = "page-cache-trace")]
     epoch: u64,
+    #[cfg(feature = "page-cache-trace")]
+    reclaim_pause: bool,
+    #[cfg(feature = "page-cache-trace")]
+    reclaim_paused: bool,
+    #[cfg(feature = "page-cache-trace")]
+    reclaim_release: bool,
+    #[cfg(feature = "page-cache-trace")]
+    fail_revoke: bool,
+    #[cfg(feature = "page-cache-trace")]
+    mapped_revoke_pause: bool,
+    #[cfg(feature = "page-cache-trace")]
+    mapped_revoke_paused: bool,
+    #[cfg(feature = "page-cache-trace")]
+    mapped_revoke_release: bool,
 }
 
 impl Hooks {
@@ -115,6 +159,20 @@ impl Hooks {
             hooks: BTreeMap::new(),
             #[cfg(feature = "page-cache-trace")]
             epoch: 0,
+            #[cfg(feature = "page-cache-trace")]
+            reclaim_pause: false,
+            #[cfg(feature = "page-cache-trace")]
+            reclaim_paused: false,
+            #[cfg(feature = "page-cache-trace")]
+            reclaim_release: false,
+            #[cfg(feature = "page-cache-trace")]
+            fail_revoke: false,
+            #[cfg(feature = "page-cache-trace")]
+            mapped_revoke_pause: false,
+            #[cfg(feature = "page-cache-trace")]
+            mapped_revoke_paused: false,
+            #[cfg(feature = "page-cache-trace")]
+            mapped_revoke_release: false,
         }
     }
 
@@ -127,12 +185,52 @@ impl Hooks {
 
     #[cfg(feature = "page-cache-trace")]
     pub(super) fn arm(&mut self, file: FileIdentity, path: &str) -> HookArm {
-        let Some((mode, page)) = parse_test_hook_path(path) else {
+        let Some((mode, page, extra)) = parse_test_hook_path(path) else {
             return HookArm::None;
         };
         match mode {
             TestHookMode::Stats => return HookArm::Stats,
             TestHookMode::SmallCache => return HookArm::SmallCache,
+            TestHookMode::MemoryStats => return HookArm::MemoryStats,
+            TestHookMode::Watermark => {
+                return HookArm::Watermark {
+                    low: page as usize,
+                    high: extra,
+                }
+            }
+            TestHookMode::WatermarkRelative => {
+                return HookArm::WatermarkRelative {
+                    low_below: page as usize,
+                    high_below: extra,
+                }
+            }
+            TestHookMode::ReclaimPause => {
+                self.reclaim_pause = true;
+                self.reclaim_paused = false;
+                self.reclaim_release = false;
+                return HookArm::None;
+            }
+            TestHookMode::ReclaimRelease => {
+                self.reclaim_release = true;
+                return HookArm::None;
+            }
+            TestHookMode::ReclaimWait => return HookArm::ReclaimWait,
+            TestHookMode::ReclaimDone => return HookArm::ReclaimDone,
+            TestHookMode::MappedRevokePause => {
+                self.mapped_revoke_pause = true;
+                self.mapped_revoke_paused = false;
+                self.mapped_revoke_release = false;
+                return HookArm::None;
+            }
+            TestHookMode::MappedRevokeRelease => {
+                self.mapped_revoke_release = true;
+                return HookArm::None;
+            }
+            TestHookMode::MappedRevokeWait => return HookArm::MappedRevokeWait,
+            TestHookMode::RevokeFail => {
+                self.fail_revoke = true;
+                return HookArm::None;
+            }
             _ => {}
         }
         self.hooks.insert(
@@ -407,6 +505,170 @@ pub(super) fn pause_hit(_key: &PageKey) -> basic::AlienResult<()> {
 }
 
 #[cfg(feature = "page-cache-trace")]
+pub(super) fn pause_reclaim() -> basic::AlienResult<()> {
+    let should_pause = {
+        let mut state = super::CACHE.lock();
+        if state.hooks.reclaim_pause {
+            state.hooks.reclaim_pause = false;
+            state.hooks.reclaim_paused = true;
+            state.hooks.reclaim_release = false;
+            true
+        } else {
+            false
+        }
+    };
+    if !should_pause {
+        return Ok(());
+    }
+    let mut attempts = 0usize;
+    loop {
+        let released = super::CACHE.lock().hooks.reclaim_release;
+        if released || attempts >= PAUSE_YIELD_LIMIT {
+            break;
+        }
+        if let Err(error) = basic::yield_now() {
+            let mut state = super::CACHE.lock();
+            state.hooks.reclaim_paused = false;
+            state.hooks.reclaim_release = false;
+            return Err(error);
+        }
+        attempts += 1;
+    }
+    let mut state = super::CACHE.lock();
+    state.hooks.reclaim_paused = false;
+    state.hooks.reclaim_release = false;
+    Ok(())
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn pause_reclaim() -> basic::AlienResult<()> {
+    Ok(())
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn wait_reclaim_paused() -> basic::AlienResult<()> {
+    let mut attempts = 0usize;
+    loop {
+        let paused = {
+            let state = super::CACHE.lock();
+            state.hooks.reclaim_paused && state.reclaiming
+        };
+        if paused || attempts >= PAUSE_YIELD_LIMIT {
+            break;
+        }
+        basic::yield_now()?;
+        attempts += 1;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn wait_reclaim_paused() -> basic::AlienResult<()> {
+    Ok(())
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn wait_reclaim_done() -> basic::AlienResult<()> {
+    let mut attempts = 0usize;
+    loop {
+        let done = {
+            let state = super::CACHE.lock();
+            !state.reclaiming
+        } && !basic::pressure_latched();
+        if done || attempts >= PAUSE_YIELD_LIMIT {
+            break;
+        }
+        basic::yield_now()?;
+        attempts += 1;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn wait_reclaim_done() -> basic::AlienResult<()> {
+    Ok(())
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn pause_mapped_revoke() -> basic::AlienResult<()> {
+    let should_pause = {
+        let mut state = super::CACHE.lock();
+        if state.hooks.mapped_revoke_pause {
+            state.hooks.mapped_revoke_pause = false;
+            state.hooks.mapped_revoke_paused = true;
+            state.hooks.mapped_revoke_release = false;
+            true
+        } else {
+            false
+        }
+    };
+    if !should_pause {
+        return Ok(());
+    }
+    let mut attempts = 0usize;
+    loop {
+        let released = super::CACHE.lock().hooks.mapped_revoke_release;
+        if released || attempts >= PAUSE_YIELD_LIMIT {
+            break;
+        }
+        if let Err(error) = basic::yield_now() {
+            let mut state = super::CACHE.lock();
+            state.hooks.mapped_revoke_paused = false;
+            state.hooks.mapped_revoke_release = false;
+            return Err(error);
+        }
+        attempts += 1;
+    }
+    let mut state = super::CACHE.lock();
+    state.hooks.mapped_revoke_paused = false;
+    state.hooks.mapped_revoke_release = false;
+    Ok(())
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn pause_mapped_revoke() -> basic::AlienResult<()> {
+    Ok(())
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn wait_mapped_revoke_paused() -> basic::AlienResult<()> {
+    let mut attempts = 0usize;
+    loop {
+        let paused = {
+            let state = super::CACHE.lock();
+            state.hooks.mapped_revoke_paused && !state.pages.is_revoking_empty()
+        };
+        if paused || attempts >= PAUSE_YIELD_LIMIT {
+            break;
+        }
+        basic::yield_now()?;
+        attempts += 1;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn wait_mapped_revoke_paused() -> basic::AlienResult<()> {
+    Ok(())
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn take_revoke_failure() -> bool {
+    let mut state = super::CACHE.lock();
+    if state.hooks.fail_revoke {
+        state.hooks.fail_revoke = false;
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(not(feature = "page-cache-trace"))]
+pub(super) fn take_revoke_failure() -> bool {
+    false
+}
+
+#[cfg(feature = "page-cache-trace")]
 pub(super) fn should_fail_frame_alloc(plan: FillPlan) -> bool {
     matches!(plan.action, Some(FillAction::FailFrameAlloc))
 }
@@ -457,7 +719,7 @@ pub(super) fn note_wake_sent(_key: &PageKey) {}
 #[cfg(feature = "page-cache-trace")]
 pub(super) fn print_stats(stats: super::bookkeeping::CacheStats) {
     basic::println!(
-        "VFS_PAGE_CACHE_STATS ready={} loading={} retired={} pinned={} resident_pages={} resident_bytes={} failed={} hits={} misses={} evictions={} invalidations={}",
+        "VFS_PAGE_CACHE_STATS ready={} loading={} retired={} pinned={} resident_pages={} resident_bytes={} failed={} hits={} misses={} evictions={} invalidations={} active_quota={} active_slots={} active_loading={} mapped_loading={} active_ready={} mapped_ready={} allocated_loading={} quarantined={} active_evictions={} pressure_releases={} active_pressure_releases={} mapped_pressure_releases={}",
         stats.ready,
         stats.loading,
         stats.retired,
@@ -468,7 +730,45 @@ pub(super) fn print_stats(stats: super::bookkeeping::CacheStats) {
         stats.hits,
         stats.misses,
         stats.evictions,
-        stats.invalidations
+        stats.invalidations,
+        stats.active_quota,
+        stats.active_slots,
+        stats.active_loading,
+        stats.mapped_loading,
+        stats.active_ready,
+        stats.mapped_ready,
+        stats.allocated_loading,
+        stats.quarantined,
+        stats.active_evictions,
+        stats.pressure_releases,
+        stats.active_pressure_releases,
+        stats.mapped_pressure_releases
+    );
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn print_memory_stats(stats: basic::FrameAllocatorStats) {
+    basic::println!(
+        "VFS_PAGE_CACHE_MEMORY managed={} free={} low={} high={} pressure_events={} latched={} last_request={} last_free_before={} last_free_after={}",
+        stats.managed,
+        stats.free,
+        stats.low,
+        stats.high,
+        stats.pressure_sequence,
+        stats.pressure_latched as u8,
+        stats.last_request,
+        stats.last_free_before,
+        stats.last_free_after
+    );
+}
+
+#[cfg(feature = "page-cache-trace")]
+pub(super) fn print_watermark_result(ok: bool, low: usize, high: usize) {
+    basic::println!(
+        "VFS_PAGE_CACHE_WATERMARK ok={} low={} high={}",
+        ok as u8,
+        low,
+        high
     );
 }
 

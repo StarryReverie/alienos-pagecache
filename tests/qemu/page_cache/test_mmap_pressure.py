@@ -21,7 +21,13 @@ def test_mmap_pressure(qemu):
     assert len(snapshots) >= 3
     before, forward, reverse = snapshots[:3]
     for snapshot in snapshots:
-        assert snapshot["resident_pages"] <= 256
-    assert forward["evictions"] > before["evictions"]
-    assert reverse["misses"] > forward["misses"]
-    assert len(fills(region)) >= 2 * pages - 256
+        assert snapshot["active_quota"] == 256
+        assert snapshot["active_slots"] <= snapshot["active_quota"]
+        assert snapshot["active_ready"] + snapshot["active_loading"] == snapshot["active_slots"]
+    assert forward["mapped_ready"] == pages
+    assert reverse["mapped_ready"] == pages
+    assert forward["active_evictions"] == before["active_evictions"]
+    assert reverse["evictions"] == forward["evictions"]
+    assert reverse["misses"] == forward["misses"]
+    assert reverse["failed"] == 0
+    assert len(fills(region)) == pages

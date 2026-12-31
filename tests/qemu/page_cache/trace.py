@@ -17,6 +17,18 @@ STAT_FIELDS = (
     "misses",
     "evictions",
     "invalidations",
+    "active_quota",
+    "active_slots",
+    "active_loading",
+    "mapped_loading",
+    "active_ready",
+    "mapped_ready",
+    "allocated_loading",
+    "quarantined",
+    "active_evictions",
+    "pressure_releases",
+    "active_pressure_releases",
+    "mapped_pressure_releases",
 )
 
 

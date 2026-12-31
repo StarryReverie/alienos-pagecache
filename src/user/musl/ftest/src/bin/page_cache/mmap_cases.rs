@@ -323,6 +323,40 @@ pub(crate) fn run_mmap_mutation() -> io::Result<()> {
     assert_eq!(got, expected);
     unmap(addr, 2 * PAGE_SIZE);
     println!("PAGE_CACHE_MMAP_MUTATION_RACE_END");
+
+    let alias_path = unused_test_path("mmap-mutation-aliases")?;
+    let alias_bytes: Vec<u8> = (0..2 * PAGE_SIZE)
+        .map(|index| ((index * 41) % 251) as u8)
+        .collect();
+    let mut alias_writer = create_with(&alias_path, &alias_bytes)?;
+    let alias_file = File::open(&alias_path)?;
+    let mut aliases = Vec::new();
+    for _ in 0..40 {
+        aliases.push((map_file(&alias_file, 0, PAGE_SIZE), 0usize));
+    }
+    for _ in 0..20 {
+        aliases.push((
+            map_file(&alias_file, PAGE_SIZE as i64, PAGE_SIZE),
+            PAGE_SIZE,
+        ));
+    }
+    for &(mapped, offset) in &aliases {
+        check_mapping(mapped, PAGE_SIZE, &alias_bytes[offset..offset + PAGE_SIZE]);
+    }
+    alias_writer.seek(SeekFrom::Start(0))?;
+    alias_writer.write_all(b"fresh")?;
+    alias_writer.seek(SeekFrom::Start(PAGE_SIZE as u64))?;
+    alias_writer.write_all(b"next!")?;
+    let mut updated = alias_bytes.clone();
+    updated[..5].copy_from_slice(b"fresh");
+    updated[PAGE_SIZE..PAGE_SIZE + 5].copy_from_slice(b"next!");
+    for &(mapped, offset) in &aliases {
+        check_mapping(mapped, PAGE_SIZE, &updated[offset..offset + PAGE_SIZE]);
+    }
+    for &(mapped, _) in &aliases {
+        unmap(mapped, PAGE_SIZE);
+    }
+    println!("PAGE_CACHE_MMAP_MUTATION_ALIASES_END");
     println!("PAGE_CACHE_MMAP_MUTATION_OK");
     Ok(())
 }
@@ -485,31 +519,77 @@ pub(crate) fn run_mmap_failure() -> io::Result<()> {
     Ok(())
 }
 
+fn pressure_byte(page: usize, offset: usize) -> u8 {
+    (((page * PAGE_SIZE + offset) * 29) % 251) as u8
+}
+
+fn check_pressure_page(addr: *mut u8, page: usize, expected: &mut [u8]) {
+    for (offset, byte) in expected.iter_mut().enumerate() {
+        *byte = pressure_byte(page, offset);
+    }
+    let start = page * PAGE_SIZE;
+    let mapped = unsafe { core::slice::from_raw_parts(addr.add(start), PAGE_SIZE) };
+    assert_eq!(mapped, expected);
+}
+
 pub(crate) fn run_mmap_pressure() -> io::Result<()> {
     let pages = 2 * 256 + 8;
     let len = pages * PAGE_SIZE;
     let path = unused_test_path("mmap-pressure")?;
-    let bytes: Vec<u8> = (0..len)
-        .map(|index| ((index * 29) % 251) as u8)
-        .collect();
-    drop(create_with(&path, &bytes)?);
+    {
+        let mut writer = OpenOptions::new()
+            .create(true)
+            .mode(0o600)
+            .write(true)
+            .open(&path)?;
+        let mut page = vec![0u8; PAGE_SIZE];
+        for page_index in 0..pages {
+            for (offset, byte) in page.iter_mut().enumerate() {
+                *byte = pressure_byte(page_index, offset);
+            }
+            writer.write_all(&page)?;
+        }
+    }
     let file = File::open(&path)?;
     let addr = map_file(&file, 0, len);
     println!("PAGE_CACHE_MMAP_PRESSURE_BEGIN");
     let _before = open_stats("/tests/cache-hook-stats-p0-0.bin")?;
+    let mut expected = vec![0u8; PAGE_SIZE];
     for page in 0..pages {
-        let start = page * PAGE_SIZE;
-        let mapped = unsafe { core::slice::from_raw_parts(addr.add(start), PAGE_SIZE) };
-        assert_eq!(mapped, &bytes[start..start + PAGE_SIZE]);
+        check_pressure_page(addr, page, &mut expected);
     }
     let _forward = open_stats("/tests/cache-hook-stats-p0-1.bin")?;
     for page in (0..pages).rev() {
-        let start = page * PAGE_SIZE;
-        let mapped = unsafe { core::slice::from_raw_parts(addr.add(start), PAGE_SIZE) };
-        assert_eq!(mapped, &bytes[start..start + PAGE_SIZE]);
+        check_pressure_page(addr, page, &mut expected);
     }
     let _after = open_stats("/tests/cache-hook-stats-p0-2.bin")?;
     unmap(addr, len);
     println!("PAGE_CACHE_MMAP_PRESSURE_OK");
+    Ok(())
+}
+
+pub(crate) fn run_mmap_quota() -> io::Result<()> {
+    let path = unused_test_path("mmap-quota")?;
+    let bytes: Vec<u8> = (0..PAGE_SIZE).map(|index| ((index * 37) % 251) as u8).collect();
+    drop(create_with(&path, &bytes)?);
+    let file = File::open(&path)?;
+    println!("PAGE_CACHE_MMAP_QUOTA_BEGIN");
+    let _s0 = open_stats("/tests/cache-hook-stats-p0-0.bin")?;
+    let mut reader = File::open(&path)?;
+    let mut readback = vec![0u8; PAGE_SIZE];
+    assert_eq!(reader.read(&mut readback)?, PAGE_SIZE);
+    assert_eq!(readback, bytes);
+    let _s1 = open_stats("/tests/cache-hook-stats-p0-1.bin")?;
+    let first = map_file(&file, 0, PAGE_SIZE);
+    check_mapping(first, PAGE_SIZE, &bytes);
+    let _s2 = open_stats("/tests/cache-hook-stats-p0-2.bin")?;
+    let second = map_file(&file, 0, PAGE_SIZE);
+    check_mapping(second, PAGE_SIZE, &bytes);
+    let _s3 = open_stats("/tests/cache-hook-stats-p0-3.bin")?;
+    unmap(first, PAGE_SIZE);
+    let _s4 = open_stats("/tests/cache-hook-stats-p0-4.bin")?;
+    unmap(second, PAGE_SIZE);
+    let _s5 = open_stats("/tests/cache-hook-stats-p0-5.bin")?;
+    println!("PAGE_CACHE_MMAP_QUOTA_OK");
     Ok(())
 }

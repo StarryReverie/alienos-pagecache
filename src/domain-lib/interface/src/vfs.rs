@@ -66,6 +66,7 @@ pub trait VfsDomain: Basic + DowncastSync {
     ) -> AlienResult<MapAcquireOutcome>;
 
     fn vfs_map_release(&self, ticket: MapTicket) -> AlienResult<()>;
+    fn vfs_reclaim_batch(&self, max_frames: usize) -> AlienResult<ReclaimBatchResult>;
 
     fn vfs_prepare_replace(&self) -> AlienResult<()>;
 

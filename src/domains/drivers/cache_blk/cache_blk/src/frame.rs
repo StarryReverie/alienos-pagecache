@@ -22,6 +22,8 @@ use log::info;
 use lru::LruCache;
 use shared_heap::{DBox, DVec};
 
+use super::MAX_BLOCK_CACHE_FRAMES;
+
 struct PageCache(FrameTracker);
 
 impl Index<usize> for PageCache {
@@ -177,8 +179,6 @@ impl CacheBlkDeviceDomain for GenericBlockDevice {
         Ok(())
     }
 }
-
-pub const MAX_BLOCK_CACHE_FRAMES: usize = 1024 * 4 * 4;
 
 define_unwind_for_CacheBlkDeviceDomain!(GenericBlockDevice);
 

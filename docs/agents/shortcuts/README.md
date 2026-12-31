@@ -13,3 +13,4 @@ Group topics by subsystem. Use questions and familiar search terms as link label
 ## VFS / Task
 
 - [Where are file-backed mmap frames shared, revoked and fenced?](mmap-page-cache.md)
+- [Where are pressure-aware page cache watermarks, reclaim workers and waiters?](pressure-page-cache.md)

@@ -18,6 +18,8 @@ def test_meson_graph_configures_qemu_targets(tmp_path: Path):
     manifest = json.loads((build / "image-manifest.json").read_text())
     assert "qemu-smp-1" in manifest["qemu"]
     assert "qemu-trace-smp-2" in manifest["qemu"]
+    assert "qemu-trace-lowmem-smp-2" in manifest["qemu"]
+    assert "qemu-trace-pressure-smp-2" in manifest["qemu"]
     assert "qemu-trace-smp-8" in manifest["qemu"]
     assert "qemu-crash-smp-2" in manifest["qemu"]
     assert "k3-diag-smp-1" in manifest["k3"]
@@ -36,6 +38,8 @@ def test_meson_graph_configures_qemu_targets(tmp_path: Path):
         "qemu-smp-4",
         "qemu-smp-8",
         "qemu-trace-smp-2",
+        "qemu-trace-lowmem-smp-2",
+        "qemu-trace-pressure-smp-2",
         "qemu-crash-smp-2",
         "k3-diag-smp-1",
         "k3-shell-smp-2",
@@ -43,6 +47,7 @@ def test_meson_graph_configures_qemu_targets(tmp_path: Path):
     } <= names
     assert "qemu_kernel_smp_1" in names
     assert "qemu_disk_base" in names
+    assert "qemu_disk_pressure" in names
     assert {
         "qemu_domains_normal",
         "qemu_domain_trace_gvfs",

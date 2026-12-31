@@ -20,7 +20,8 @@ use basic::{
     *,
 };
 use interface::{
-    define_unwind_for_VfsDomain, MapAcquireOutcome, MapRequest, MapTicket, Basic, DomainType, InodeID, NetDomain, SocketID, VfsDomain,
+    define_unwind_for_VfsDomain, MapAcquireOutcome, MapRequest, MapTicket, ReclaimBatchResult,
+    Basic, DomainType, InodeID, NetDomain, SocketID, VfsDomain,
 };
 use log::debug;
 use shared_heap::{DBox, DVec};
@@ -210,6 +211,9 @@ impl VfsDomain for VfsDomainImpl {
     }
     fn vfs_cancel_replace(&self) -> AlienResult<()> {
         page_cache::cancel_replace()
+    }
+    fn vfs_reclaim_batch(&self, max_frames: usize) -> AlienResult<ReclaimBatchResult> {
+        page_cache::reclaim_batch(max_frames)
     }
     fn vfs_read(&self, inode: InodeID, buf: DVec<u8>) -> AlienResult<(DVec<u8>, usize)> {
         let file = get_file(inode).unwrap();

@@ -5,8 +5,8 @@ use basic::{
     AlienError, AlienResult,
 };
 use interface::{
-    InodeID, MapAcquireOutcome, MapRequest, MapTicket, VfsDomain, VFS_ROOT_ID, VFS_STDIN_ID,
-    VFS_STDOUT_ID,
+    InodeID, MapAcquireOutcome, MapRequest, MapTicket, ReclaimBatchResult, VfsDomain,
+    VFS_ROOT_ID, VFS_STDIN_ID, VFS_STDOUT_ID,
 };
 use shared_heap::{DBox, DVec};
 use spin::{Lazy, Once};
@@ -79,6 +79,11 @@ pub(crate) fn map_release(ticket: MapTicket) -> AlienResult<()> {
     } else {
         Ok(())
     }
+}
+
+pub(crate) fn reclaim_batch(max_frames: usize) -> AlienResult<ReclaimBatchResult> {
+    let vfs = VFS_DOMAIN.get().ok_or(AlienError::EIO)?;
+    vfs.vfs_reclaim_batch(max_frames)
 }
 
 impl Drop for ShimFile {

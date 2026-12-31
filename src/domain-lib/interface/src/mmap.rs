@@ -42,3 +42,16 @@ pub struct RevokeAck {
 pub const REVOKE_OK: u8 = 0;
 pub const REVOKE_PENDING_FENCE: u8 = 1;
 pub const REVOKE_MISSING: u8 = 2;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReclaimBatchResult {
+    pub freed: usize,
+    pub reason: u8,
+}
+
+pub const RECLAIM_PROGRESS: u8 = 0;
+pub const RECLAIM_TEMPORARILY_PINNED: u8 = 1;
+pub const RECLAIM_NO_VICTIMS: u8 = 2;
+pub const RECLAIM_REPLACEMENT_BUSY: u8 = 3;
+pub const RECLAIM_FENCE_ERROR: u8 = 4;

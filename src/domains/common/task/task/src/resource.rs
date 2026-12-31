@@ -434,13 +434,14 @@ impl AddressSpace {
         Ok(())
     }
 
-    pub fn revoke_ticket(&self, ticket: MapTicket) -> u8 {
+    pub fn stage_revoke_ticket(&self, ticket: MapTicket) -> (u8, bool) {
         let va = ticket.vaddr as usize;
         let mut unmap = false;
+        let mut restore_slot: Option<PageSlot> = None;
         {
             let mut mmap = self.mmap.lock();
             let Some(slot) = mmap.slots.get(&va).cloned() else {
-                return REVOKE_MISSING;
+                return (REVOKE_MISSING, false);
             };
             match slot {
                 PageSlot::Pending { req, .. }
@@ -449,12 +450,16 @@ impl AddressSpace {
                         && req.attempt == ticket.attempt =>
                 {
                     mmap.slots.remove(&va);
-                    return REVOKE_OK;
+                    return (REVOKE_OK, false);
                 }
                 PageSlot::Resident {
                     ticket: t,
                     region_version,
                 } if t == ticket => {
+                    restore_slot = Some(PageSlot::Resident {
+                        ticket,
+                        region_version,
+                    });
                     mmap.slots.insert(
                         va,
                         PageSlot::Clearing {
@@ -465,22 +470,48 @@ impl AddressSpace {
                     unmap = true;
                 }
                 PageSlot::Clearing { ticket: t, .. } if t == ticket => {}
-                _ => return REVOKE_MISSING,
+                _ => return (REVOKE_MISSING, false),
             }
         }
         if unmap {
-            let mut vm = self.vm.lock();
-            let _ = vm.unmap(va);
+            let unmap_result = {
+                let mut vm = self.vm.lock();
+                vm.unmap(va)
+            };
+            if unmap_result.is_err() {
+                if let Some(slot) = restore_slot {
+                    let mut mmap = self.mmap.lock();
+                    if matches!(
+                        mmap.slots.get(&va),
+                        Some(PageSlot::Clearing { ticket: t, .. }) if *t == ticket
+                    ) {
+                        mmap.slots.insert(va, slot);
+                    }
+                }
+                return (REVOKE_PENDING_FENCE, false);
+            }
         }
-        if basic::fence_all_harts().is_err() {
-            return REVOKE_PENDING_FENCE;
+        (REVOKE_OK, true)
+    }
+
+    pub fn revoke_failure_status(&self, ticket: MapTicket) -> u8 {
+        let va = ticket.vaddr as usize;
+        let mmap = self.mmap.lock();
+        if matches!(mmap.slots.get(&va), Some(PageSlot::Clearing { ticket: t, .. }) if *t == ticket)
+        {
+            REVOKE_PENDING_FENCE
+        } else {
+            REVOKE_OK
         }
+    }
+
+    pub fn finish_revoke_ticket(&self, ticket: MapTicket) {
+        let va = ticket.vaddr as usize;
         let mut mmap = self.mmap.lock();
         if matches!(mmap.slots.get(&va), Some(PageSlot::Clearing { ticket: t, .. }) if *t == ticket)
         {
             mmap.slots.remove(&va);
         }
-        REVOKE_OK
     }
 }
 

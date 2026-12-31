@@ -9,7 +9,8 @@ mod hooks;
 use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 
 use basic::{
-    config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameTracker, AlienResult,
+    config::FRAME_SIZE, constants::LinuxErrno, sync::Mutex, vm::frame::FrameAllocation,
+    vm::frame::FrameTracker, AlienResult,
 };
 use interface::DomainType;
 use bookkeeping::{
@@ -18,8 +19,7 @@ use bookkeeping::{
 };
 use hooks::TraceState;
 use interface::{
-    MapAcquireOutcome, MapRequest, MapTicket, MappedFrame, RevokeAck, TaskDomain, REVOKE_OK,
-    REVOKE_PENDING_FENCE,
+    MapAcquireOutcome, MapRequest, MapTicket, MappedFrame, RevokeAck, TaskDomain, REVOKE_PENDING_FENCE,
 };
 use shared_heap::DVec;
 use spin::Lazy;
@@ -40,9 +40,11 @@ enum AdmissionPolicy {
 struct ReadCache {
     pages: PageCache,
     mutations: usize,
+    mutation_epoch: u64,
     admission: AdmissionPolicy,
     saved_admission: Option<AdmissionPolicy>,
     replace_prepared: bool,
+    reclaiming: bool,
     map_waiters: VecDeque<u64>,
     next_map_waiter: u64,
     hooks: hooks::Hooks,
@@ -51,6 +53,7 @@ struct ReadCache {
 impl ReadCache {
     fn begin_mutation(&mut self) {
         self.mutations += 1;
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.hooks.bump_epoch();
     }
 
@@ -69,12 +72,14 @@ impl ReadCache {
     fn begin_namespace_mutation(&mut self) -> Vec<Arc<bookkeeping::CachedPage>> {
         self.admission = AdmissionPolicy::SuspendedAfterNamespaceChange;
         self.mutations += 1;
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.hooks.bump_epoch();
         self.pages.invalidate_all()
     }
 
     fn begin_mutation_locked(&mut self) {
         self.mutations += 1;
+        self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
         self.hooks.bump_epoch();
     }
 }
@@ -83,9 +88,11 @@ static CACHE: Lazy<Mutex<ReadCache>> = Lazy::new(|| {
     Mutex::new(ReadCache {
         pages: PageCache::new(CAPACITY),
         mutations: 0,
+        mutation_epoch: 0,
         admission: AdmissionPolicy::Enabled,
         saved_admission: None,
         replace_prepared: false,
+        reclaiming: false,
         map_waiters: VecDeque::new(),
         next_map_waiter: 1,
         hooks: hooks::Hooks::new(),
@@ -99,6 +106,7 @@ impl Drop for PageToken {
             state.pages.release(&self.page)
         };
         drop(removed);
+        basic::notify_reclaim_eligible();
     }
 }
 
@@ -151,20 +159,82 @@ pub fn arm_test_hook(dentry: &Arc<dyn vfscore::dentry::VfsDentry>, path: &str) {
     let Some((file, _)) = identity(&shim, inode.as_ref()) else {
         return;
     };
-    let (stats, dropped) = {
+    let (stats, dropped, memory, watermark, reclaim_wait) = {
         let mut state = CACHE.lock();
         match state.hooks.arm(file, path) {
-            hooks::HookArm::None => (None, Vec::new()),
-            hooks::HookArm::Stats => (Some(state.pages.stats()), Vec::new()),
+            hooks::HookArm::None => (None, Vec::new(), false, None, None),
+            hooks::HookArm::Stats => (Some(state.pages.stats()), Vec::new(), false, None, None),
             hooks::HookArm::SmallCache => {
                 let dropped = state.pages.set_capacity_for_test(1);
-                (None, dropped)
+                (None, dropped, false, None, None)
+            }
+            hooks::HookArm::MemoryStats => {
+                (Some(state.pages.stats()), Vec::new(), true, None, None)
+            }
+            hooks::HookArm::Watermark { low, high } => {
+                (None, Vec::new(), false, Some((low, high, false)), None)
+            }
+            hooks::HookArm::WatermarkRelative {
+                low_below,
+                high_below,
+            } => (
+                None,
+                Vec::new(),
+                false,
+                Some((low_below, high_below, true)),
+                None,
+            ),
+            hooks::HookArm::ReclaimWait => {
+                (None, Vec::new(), false, None, Some(0u8))
+            }
+            hooks::HookArm::ReclaimDone => {
+                (None, Vec::new(), false, None, Some(1u8))
+            }
+            hooks::HookArm::MappedRevokeWait => {
+                (None, Vec::new(), false, None, Some(2u8))
             }
         }
     };
     drop(dropped);
+    if let Some(wait_kind) = reclaim_wait {
+        match wait_kind {
+            0 => {
+                let _ = hooks::wait_reclaim_paused();
+            }
+            1 => {
+                let _ = hooks::wait_reclaim_done();
+            }
+            _ => {
+                let _ = hooks::wait_mapped_revoke_paused();
+            }
+        }
+    }
     if let Some(stats) = stats {
         hooks::print_stats(stats);
+    }
+    if memory {
+        hooks::print_memory_stats(basic::frame_allocator_stats());
+    }
+    if let Some((first, second, relative)) = watermark {
+        if relative {
+            let stats = basic::frame_allocator_stats();
+            let (low, high) = if second < first && stats.free > first {
+                (stats.free - first, stats.free - second)
+            } else {
+                (0, 0)
+            };
+            let ok = low != 0 && basic::set_frame_watermarks(low, high);
+            hooks::print_watermark_result(ok, low, high);
+            if ok {
+                hooks::print_memory_stats(basic::frame_allocator_stats());
+            }
+        } else {
+            let ok = basic::set_frame_watermarks(first, second);
+            hooks::print_watermark_result(ok, first, second);
+            if ok {
+                hooks::print_memory_stats(basic::frame_allocator_stats());
+            }
+        }
     }
 }
 
@@ -185,54 +255,107 @@ fn task_domain() -> Option<Arc<dyn TaskDomain>> {
 
 const REVOKE_BATCH_SIZE: usize = 32;
 
-fn revoke_tickets(tickets: &[MapTicket]) -> AlienResult<()> {
-    if tickets.is_empty() {
+enum RevokeTicketsFailure {
+    Resource(LinuxErrno),
+    Uncertain(LinuxErrno),
+}
+
+enum RevokeBatchFailure {
+    Resource(LinuxErrno),
+    Uncertain(LinuxErrno),
+}
+
+fn revoke_generations(generations: &[u64]) -> Result<(), RevokeTicketsFailure> {
+    if generations.is_empty() {
         return Ok(());
     }
-    let task = task_domain().ok_or(LinuxErrno::EIO)?;
-    for chunk in tickets.chunks(REVOKE_BATCH_SIZE) {
-        let Some(batch) = DVec::try_from_slice(chunk) else {
-            return Err(LinuxErrno::ENOMEM);
+    let task = task_domain().ok_or(RevokeTicketsFailure::Uncertain(LinuxErrno::EIO))?;
+    let mut staged = false;
+    let mut generation_index = 0usize;
+    let mut after = None;
+    let mut tickets = Vec::with_capacity(REVOKE_BATCH_SIZE);
+    loop {
+        let more = {
+            let state = CACHE.lock();
+            state.pages.next_ticket_batch(
+                generations,
+                &mut generation_index,
+                &mut after,
+                &mut tickets,
+                REVOKE_BATCH_SIZE,
+            )
         };
-        let acks: DVec<RevokeAck> = task.task_revoke_mappings(batch)?;
+        if tickets.is_empty() {
+            if !more {
+                break;
+            }
+            continue;
+        }
+        let Some(batch) = DVec::try_from_slice(&tickets) else {
+            return Err(if staged {
+                RevokeTicketsFailure::Uncertain(LinuxErrno::ENOMEM)
+            } else {
+                RevokeTicketsFailure::Resource(LinuxErrno::ENOMEM)
+            });
+        };
+        let acks: DVec<RevokeAck> = match task.task_revoke_mappings(batch) {
+            Ok(acks) => acks,
+            Err(error) if error == LinuxErrno::ENOMEM && !staged => {
+                return Err(RevokeTicketsFailure::Resource(error))
+            }
+            Err(error) => return Err(RevokeTicketsFailure::Uncertain(error)),
+        };
+        staged = true;
         for ack in acks.iter() {
             if ack.status == REVOKE_PENDING_FENCE {
-                return Err(LinuxErrno::EIO);
+                return Err(RevokeTicketsFailure::Uncertain(LinuxErrno::EIO));
             }
         }
+        if !more {
+            break;
+        }
     }
-    let _ = REVOKE_OK;
     Ok(())
 }
 
-fn finish_revokes(generations: &[u64]) -> Vec<Arc<bookkeeping::CachedPage>> {
-    let mut pages = Vec::new();
-    let mut state = CACHE.lock();
-    for generation in generations {
-        if let Some(page) = state.pages.finish_revoke_generation(*generation) {
-            pages.push(page);
+fn revoke_ticket_batch(tickets: &[MapTicket]) -> Result<DVec<RevokeAck>, RevokeBatchFailure> {
+    let task = task_domain().ok_or(RevokeBatchFailure::Uncertain(LinuxErrno::EIO))?;
+    let Some(batch) = DVec::try_from_slice(tickets) else {
+        return Err(RevokeBatchFailure::Resource(LinuxErrno::ENOMEM));
+    };
+    match task.task_revoke_mappings(batch) {
+        Ok(acks) => Ok(acks),
+        Err(error) if error == LinuxErrno::ENOMEM => {
+            Err(RevokeBatchFailure::Resource(error))
         }
+        Err(error) => Err(RevokeBatchFailure::Uncertain(error)),
     }
-    pages
 }
 
 pub fn namespace_mutation() -> AlienResult<Mutation> {
-    let generations = {
+    let (previous_admission, generations) = {
         let mut state = CACHE.lock();
+        let previous_admission = state.admission;
         state.admission = AdmissionPolicy::SuspendedAfterNamespaceChange;
         state.begin_mutation_locked();
-        state.pages.all_generations()
+        (previous_admission, state.pages.all_generations())
     };
-    let tickets = {
-        let state = CACHE.lock();
-        state.pages.tickets_for_generations(&generations)
-    };
-    if revoke_tickets(&tickets).is_err() {
-        for generation in &generations {
-            CACHE.lock().pages.quarantine_generation(*generation);
+    if let Err(failure) = revoke_generations(&generations) {
+        let (error, quarantine) = match failure {
+            RevokeTicketsFailure::Resource(error) => (error, false),
+            RevokeTicketsFailure::Uncertain(error) => (error, true),
+        };
+        if quarantine {
+            for generation in &generations {
+                CACHE.lock().pages.quarantine_generation(*generation);
+            }
         }
-        CACHE.lock().mutations -= 1;
-        return Err(LinuxErrno::EIO);
+        let mut state = CACHE.lock();
+        state.mutations -= 1;
+        if !quarantine {
+            state.admission = previous_admission;
+        }
+        return Err(error);
     }
     let dropped = {
         let mut state = CACHE.lock();
@@ -268,13 +391,15 @@ pub fn mutate(inode: &Arc<dyn VfsInode>, offset: u64, end: u64) -> AlienResult<O
             None => state.pages.all_generations(),
         }
     };
-    let tickets = {
-        let state = CACHE.lock();
-        state.pages.tickets_for_generations(&generations)
-    };
-    if let Err(error) = revoke_tickets(&tickets) {
-        for generation in &generations {
-            CACHE.lock().pages.quarantine_generation(*generation);
+    if let Err(failure) = revoke_generations(&generations) {
+        let (error, quarantine) = match failure {
+            RevokeTicketsFailure::Resource(error) => (error, false),
+            RevokeTicketsFailure::Uncertain(error) => (error, true),
+        };
+        if quarantine {
+            for generation in &generations {
+                CACHE.lock().pages.quarantine_generation(*generation);
+            }
         }
         CACHE.lock().mutations -= 1;
         return Err(error);
@@ -305,6 +430,7 @@ pub fn map_release(ticket: MapTicket) -> AlienResult<()> {
         state.pages.release_mapping(ticket, instance)
     };
     drop(page);
+    basic::notify_reclaim_eligible();
     Ok(())
 }
 
@@ -317,6 +443,7 @@ pub fn prepare_replace() -> AlienResult<()> {
         if !state.pages.can_replace()
             || state.mutations != 0
             || !state.map_waiters.is_empty()
+            || state.reclaiming
             || state.admission == AdmissionPolicy::Replacing
         {
             return Err(LinuxErrno::EBUSY);
@@ -338,6 +465,199 @@ pub fn cancel_replace() -> AlienResult<()> {
     state.admission = state.saved_admission.take().unwrap_or(AdmissionPolicy::Enabled);
     state.replace_prepared = false;
     Ok(())
+}
+
+const MAX_RECLAIM_BATCH: usize = 32;
+
+struct ReclaimingGuard;
+
+impl Drop for ReclaimingGuard {
+    fn drop(&mut self) {
+        CACHE.lock().reclaiming = false;
+    }
+}
+
+pub fn reclaim_batch(max_frames: usize) -> AlienResult<interface::ReclaimBatchResult> {
+    use bookkeeping::AbortRevokeResult;
+    use interface::{
+        ReclaimBatchResult, RECLAIM_FENCE_ERROR, RECLAIM_NO_VICTIMS, RECLAIM_PROGRESS,
+        RECLAIM_REPLACEMENT_BUSY, RECLAIM_TEMPORARILY_PINNED,
+    };
+    let limit = max_frames.min(MAX_RECLAIM_BATCH);
+    let mutation_epoch = {
+        let mut state = CACHE.lock();
+        if state.admission == AdmissionPolicy::Replacing {
+            return Ok(ReclaimBatchResult {
+                freed: 0,
+                reason: RECLAIM_REPLACEMENT_BUSY,
+            });
+        }
+        if state.reclaiming {
+            return Ok(ReclaimBatchResult {
+                freed: 0,
+                reason: RECLAIM_TEMPORARILY_PINNED,
+            });
+        }
+        state.reclaiming = true;
+        state.mutation_epoch
+    };
+    let _reclaiming = ReclaimingGuard;
+    hooks::pause_reclaim()?;
+    let active_dropped = {
+        let mut state = CACHE.lock();
+        state.pages.take_active_victims(limit)
+    };
+    if !active_dropped.is_empty() {
+        let freed = active_dropped.len();
+        drop(active_dropped);
+        basic::notify_reclaim_eligible();
+        return Ok(ReclaimBatchResult {
+            freed,
+            reason: RECLAIM_PROGRESS,
+        });
+    }
+
+    let generation = {
+        let mut state = CACHE.lock();
+        match state.pages.begin_revoke_mapped_victim() {
+            Some(generation) => generation,
+            None => {
+                let reason = if state.pages.has_temporary_blockers() {
+                    RECLAIM_TEMPORARILY_PINNED
+                } else {
+                    RECLAIM_NO_VICTIMS
+                };
+                return Ok(ReclaimBatchResult { freed: 0, reason });
+            }
+        }
+    };
+    hooks::pause_mapped_revoke()?;
+
+    let mut tickets = Vec::with_capacity(REVOKE_BATCH_SIZE);
+    loop {
+        let has_tickets = {
+            let mut state = CACHE.lock();
+            state
+                .pages
+                .take_revoke_ticket_batch(generation, &mut tickets, REVOKE_BATCH_SIZE)
+        };
+        if !has_tickets {
+            let page = {
+                let mut state = CACHE.lock();
+                let page = state.pages.finish_revoke_generation(generation);
+                if page.is_some() {
+                    state.pages.note_mapped_pressure_release(1);
+                }
+                page
+            };
+            if let Some(page) = page {
+                drop(page);
+                basic::notify_reclaim_eligible();
+                return Ok(ReclaimBatchResult {
+                    freed: 1,
+                    reason: RECLAIM_PROGRESS,
+                });
+            }
+            return Ok(ReclaimBatchResult {
+                freed: 0,
+                reason: RECLAIM_TEMPORARILY_PINNED,
+            });
+        }
+        let revoked = if hooks::take_revoke_failure() {
+            Err(RevokeBatchFailure::Uncertain(LinuxErrno::EIO))
+        } else {
+            revoke_ticket_batch(&tickets)
+        };
+        match revoked {
+            Ok(acks) => {
+                let pending = acks
+                    .iter()
+                    .any(|ack| ack.status == REVOKE_PENDING_FENCE);
+                let page = {
+                    let mut state = CACHE.lock();
+                    state
+                        .pages
+                        .acknowledge_revoke_tickets(generation, acks.as_slice());
+                    if pending {
+                        state.pages.quarantine_generation(generation);
+                        None
+                    } else if state.pages.revoke_tickets_empty(generation) {
+                        let page = state.pages.finish_revoke_generation(generation);
+                        if page.is_some() {
+                            state.pages.note_mapped_pressure_release(1);
+                        }
+                        page
+                    } else {
+                        None
+                    }
+                };
+                if pending {
+                    return Ok(ReclaimBatchResult {
+                        freed: 0,
+                        reason: RECLAIM_FENCE_ERROR,
+                    });
+                }
+                if let Some(page) = page {
+                    drop(page);
+                    basic::notify_reclaim_eligible();
+                    return Ok(ReclaimBatchResult {
+                        freed: 1,
+                        reason: RECLAIM_PROGRESS,
+                    });
+                }
+            }
+            Err(RevokeBatchFailure::Resource(_)) => {
+                let outcome = {
+                    let mut state = CACHE.lock();
+                    if state.mutation_epoch != mutation_epoch {
+                        state.pages.quarantine_generation(generation);
+                        AbortRevokeResult::Quarantined
+                    } else {
+                        state.pages.abort_revoke_generation(generation)
+                    }
+                };
+                match outcome {
+                    AbortRevokeResult::Restored => {
+                        if basic::pressure_latched() {
+                            basic::notify_reclaim_eligible();
+                        }
+                        return Ok(ReclaimBatchResult {
+                            freed: 0,
+                            reason: RECLAIM_TEMPORARILY_PINNED,
+                        });
+                    }
+                    AbortRevokeResult::Released(Some(page)) => {
+                        CACHE.lock().pages.note_mapped_pressure_release(1);
+                        drop(page);
+                        basic::notify_reclaim_eligible();
+                        return Ok(ReclaimBatchResult {
+                            freed: 1,
+                            reason: RECLAIM_PROGRESS,
+                        });
+                    }
+                    AbortRevokeResult::Released(None) | AbortRevokeResult::TemporarilyPinned => {
+                        return Ok(ReclaimBatchResult {
+                            freed: 0,
+                            reason: RECLAIM_TEMPORARILY_PINNED,
+                        });
+                    }
+                    AbortRevokeResult::Quarantined => {
+                        return Ok(ReclaimBatchResult {
+                            freed: 0,
+                            reason: RECLAIM_FENCE_ERROR,
+                        });
+                    }
+                }
+            }
+            Err(RevokeBatchFailure::Uncertain(_)) => {
+                CACHE.lock().pages.quarantine_generation(generation);
+                return Ok(ReclaimBatchResult {
+                    freed: 0,
+                    reason: RECLAIM_FENCE_ERROR,
+                });
+            }
+        }
+    }
 }
 
 struct MapWaiterGuard {
@@ -378,6 +698,7 @@ pub fn map_acquire(
     let instance = shared_heap::domain_id();
     let mut trace = TraceState::new();
     let mut waiter = MapWaiterGuard::new();
+    let mut no_frame_retries = 0usize;
     loop {
         let Some(shim) = fat_inode(inode) else {
             return Ok(MapAcquireOutcome::Fallback);
@@ -415,7 +736,11 @@ pub fn map_acquire(
                         }
                     } else if let Some(mapped) = state.pages.lookup_for_map(key, req, instance) {
                         Step::Mapped(mapped)
-                    } else if state.pages.has_loading_key(key) || state.pages.has_ready_key(key) {
+                    } else if state.pages.has_loading_key(key) {
+                        Step::Wait
+                    } else if state.pages.is_key_quarantined(key) {
+                        Step::Fallback
+                    } else if state.pages.has_ready_key(key) {
                         Step::Wait
                     } else if !state.map_waiters.is_empty()
                         && state.map_waiters.front() != waiter.id.as_ref()
@@ -424,28 +749,13 @@ pub fn map_acquire(
                         Step::Wait
                     } else {
                         state.pages.record_miss();
-                        match state.pages.admit(key) {
+                        match state.pages.admit_mapped(key) {
                             Admit::Reserved(admission) => {
                                 let plan = state.begin_fill(&key);
                                 Step::Load(admission, plan)
                             }
                             Admit::GenerationExhausted => Step::Error(LinuxErrno::ENOMEM),
                             Admit::Full => {
-                                if let Some((generation, tickets)) =
-                                    state.pages.begin_revoke_mapped_victim()
-                                {
-                                    drop(state);
-                                    if let Err(error) = revoke_tickets(&tickets) {
-                                        CACHE
-                                            .lock()
-                                            .pages
-                                            .quarantine_generation(generation);
-                                        return Err(error);
-                                    }
-                                    let pages = finish_revokes(&[generation]);
-                                    drop(pages);
-                                    continue;
-                                }
                                 waiter.enqueue(&mut state);
                                 Step::Wait
                             }
@@ -482,6 +792,24 @@ pub fn map_acquire(
                     }
                     LoadOutcome::Published(token) => drop(token),
                     LoadOutcome::Rejected | LoadOutcome::Retry => {
+                        basic::yield_now()?;
+                    }
+                    LoadOutcome::NoFrame => {
+                        let stats = basic::frame_allocator_stats();
+                        if !stats.pressure_latched && stats.free <= stats.low {
+                            return Err(LinuxErrno::ENOMEM);
+                        }
+                        no_frame_retries = no_frame_retries.saturating_add(1);
+                        if no_frame_retries >= 4096 {
+                            return Err(LinuxErrno::ENOMEM);
+                        }
+                        {
+                            let mut state = CACHE.lock();
+                            if state.admission == AdmissionPolicy::Replacing {
+                                return Err(LinuxErrno::EBUSY);
+                            }
+                            waiter.enqueue(&mut state);
+                        }
                         basic::yield_now()?;
                     }
                     LoadOutcome::Error(error) => return Err(error),
@@ -521,6 +849,9 @@ fn fail_load(key: PageKey, generation: u64) {
     };
     wake_tasks(&failure.wake);
     drop(failure.tickets);
+    if basic::pressure_latched() {
+        basic::notify_reclaim_eligible();
+    }
 }
 
 enum LoadOutcome {
@@ -528,6 +859,7 @@ enum LoadOutcome {
     Mapped(MappedFrame),
     Rejected,
     Retry,
+    NoFrame,
     Error(LinuxErrno),
 }
 
@@ -544,22 +876,32 @@ fn load_page(
         drop(discard);
     }
     let generation = admission.generation;
-    let frame = match admission.frame.take() {
-        Some(frame) => frame,
+    let (frame, attach_frame) = match admission.frame.take() {
+        Some(frame) => (frame, false),
         None => {
             if hooks::should_fail_frame_alloc(plan) {
                 fail_load(key, generation);
                 return LoadOutcome::Error(LinuxErrno::ENOMEM);
             }
-            match FrameTracker::try_new(1) {
-                Some(frame) => frame,
-                None => {
+            match FrameTracker::try_new_cache(1) {
+                FrameAllocation::Frame(frame) => (frame, true),
+                FrameAllocation::ReserveDenied | FrameAllocation::Exhausted => {
                     fail_load(key, generation);
-                    return LoadOutcome::Error(LinuxErrno::ENOMEM);
+                    return LoadOutcome::NoFrame;
                 }
             }
         }
     };
+    if attach_frame {
+        let attached = {
+            let mut state = CACHE.lock();
+            state.pages.attach_loading_frame(generation)
+        };
+        if !attached {
+            drop(frame);
+            return LoadOutcome::Retry;
+        }
+    }
 
     let injected = match hooks::resolve_fill(&key, generation, plan) {
         Ok(injected) => injected,
@@ -623,6 +965,9 @@ fn load_page(
     };
     wake_tasks(&completion.wake);
     hooks::note_wake_sent(&key);
+    if basic::pressure_latched() {
+        basic::notify_reclaim_eligible();
+    }
     let outcome = match completion.result {
         CompleteSuccess::Published(token) => {
             if let Some((req, instance)) = map_req {
@@ -732,7 +1077,7 @@ pub fn read(
                     }
                     Lookup::Absent => {
                         state.pages.record_miss();
-                        match state.pages.admit(key) {
+                        match state.pages.admit_active(key) {
                             Admit::Reserved(admission) => {
                                 let plan = state.begin_fill(&key);
                                 Step::Load(admission, plan)
@@ -806,6 +1151,17 @@ pub fn read(
                         trace.on_reject(key);
                     }
                     LoadOutcome::Retry => {}
+                    LoadOutcome::NoFrame => {
+                        if copied == 0 {
+                            return read_backend(inode, offset, output);
+                        }
+                        return read_backend_rest(
+                            inode,
+                            offset + copied as u64,
+                            output,
+                            copied,
+                        );
+                    }
                     LoadOutcome::Error(error) => {
                         if copied == 0 {
                             return Err(error);
