@@ -1,5 +1,4 @@
 use std::{
-    fs::OpenOptions,
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
 };
@@ -79,20 +78,6 @@ fn create_project_dir(ty: DomainType, name: &str) {
         println!("Error: the domain project already exists");
         return;
     } else {
-        std::fs::create_dir_all(&path).unwrap();
-        let mut from = OpenOptions::new()
-            .read(true)
-            .open(Path::new("./domain/template/Cargo.toml"))
-            .unwrap();
-        let mut to = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .open(path.join("Cargo.toml"))
-            .unwrap();
-        let mut content = String::new();
-        from.read_to_string(&mut content).unwrap();
-        let new_content = content.replace("DOMAIN_NAME", name);
-        to.write_all(new_content.as_bytes()).unwrap();
         std::fs::create_dir_all(path.join(name)).unwrap();
         std::fs::create_dir_all(path.join(format!("g{}", name))).unwrap();
     }

@@ -112,6 +112,56 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc7eb209b1518d6bb87b283c20095f5228ecda460da70b44f0802523dea6da04"
 
 [[package]]
+name = "anstream"
+version = "0.6.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43d5b281e737544384e969a5ccad3f1cdd24b48086a0fc1b2a5262a26b8f4f4a"
+dependencies = [
+ "anstyle",
+ "anstyle-parse",
+ "anstyle-query",
+ "anstyle-wincon",
+ "colorchoice",
+ "is_terminal_polyfill",
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+
+[[package]]
+name = "anstyle-parse"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e7644824f0aa2c7b9384579234ef10eb7efb6a0deb83f9630a49594dd9c15c2"
+dependencies = [
+ "utf8parse",
+]
+
+[[package]]
+name = "anstyle-query"
+version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "anstyle-wincon"
+version = "3.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "291e6a250ff86cd4a820112fb8898808a366d8f9f58ce16d1f538353ad55747d"
+dependencies = [
+ "anstyle",
+ "once_cell_polyfill",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "arch"
 version = "0.1.0"
 dependencies = [
@@ -229,6 +279,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc827186963e592360843fb5ba4b973e145841266c1357f7180c43526f2e5b61"
 
 [[package]]
+name = "bitfield-struct"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de05f8756f1c68937349406d4632ae96ae35901019b5e59c508d9c38c64715fb"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.58",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -263,6 +324,33 @@ checksum = "15b55663a85f33501257357e6421bb33e769d5c9ffb5ba0921c975a123e35e68"
 dependencies = [
  "block-sys",
  "objc2",
+]
+
+[[package]]
+name = "buddy_system_allocator"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d44d578cadd17312c75e7d0ef489361f160ace58f7139aa32001fee1a51b89b5"
+dependencies = [
+ "spin",
+]
+
+[[package]]
+name = "buf_input"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
+]
+
+[[package]]
+name = "buf_uart"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
 ]
 
 [[package]]
@@ -308,6 +396,17 @@ name = "bytes"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "514de17de45fdb8dc022b1a7975556c53c86f9f0aa5f534b98977b171857c2c9"
+
+[[package]]
+name = "cache_blk"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "lru",
+ "shared_heap",
+]
 
 [[package]]
 name = "calloop"
@@ -357,6 +456,46 @@ name = "cfg_aliases"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "613afe47fcd5fac7ccf1db93babcb082c5994d996f20b8b159f2ad1658eb5724"
+
+[[package]]
+name = "clap"
+version = "4.5.50"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c2cfd7bf8a6017ddaa4e32ffe7403d547790db06bd171c1c53926faab501623"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.5.50"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a4c05b9e80c5ccd3a7ef080ad7b6ba7d6fc00a985b8b157197075677c82c7a0"
+dependencies = [
+ "anstream",
+ "anstyle",
+ "clap_lex",
+ "strsim",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.5.49"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2a0b5487afeab2deb2ff4e03a807ad1a03ac532ff5a2cee5d86884440c7f7671"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.58",
+]
+
+[[package]]
+name = "clap_lex"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3e64b0cc0439b12df2fa678eae89a1c56a529fd067a9115f7827f1fffd22b32"
 
 [[package]]
 name = "client"
@@ -435,6 +574,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
 
 [[package]]
+name = "colorchoice"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
+
+[[package]]
 name = "combine"
 version = "4.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -442,6 +587,18 @@ checksum = "ba5a308b75df32fe02788e748662718f03fde005016435c444eea572398219fd"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "common_scheduler"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+ "spin",
+ "task_meta",
 ]
 
 [[package]]
@@ -638,6 +795,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96a6ac251f4a2aca6b3f91340350eab87ae57c3f127ffeb585e92bd336717991"
 
 [[package]]
+name = "custom_drop"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.58",
+]
+
+[[package]]
 name = "custom_fs-ref"
 version = "0.1.0"
 dependencies = [
@@ -685,6 +851,20 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.58",
+]
+
+[[package]]
+name = "devfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "devfs-ref",
+ "generic",
+ "interface",
+ "log",
+ "pod",
+ "shared_heap",
+ "vfscore-ref",
 ]
 
 [[package]]
@@ -760,6 +940,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "domain"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "fs_extra",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "domain-helper"
 version = "0.1.0"
 dependencies = [
@@ -791,6 +981,18 @@ dependencies = [
  "shared_heap",
  "spin",
  "storage",
+]
+
+[[package]]
+name = "domainfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "custom_fs-ref",
+ "generic",
+ "interface",
+ "shared_heap",
+ "vfscore-ref",
 ]
 
 [[package]]
@@ -957,12 +1159,24 @@ version = "0.1.0"
 dependencies = [
  "env_logger",
  "fake_rref",
- "fatfs",
+ "fatfs 0.4.0",
  "lock_api",
  "log",
  "spin",
  "unifs-ref",
  "uuid",
+ "vfscore-ref",
+]
+
+[[package]]
+name = "fatfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "fat-vfs-ref",
+ "generic",
+ "interface",
+ "log",
  "vfscore-ref",
 ]
 
@@ -1001,6 +1215,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fifo_scheduler"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "common_scheduler",
+ "interface",
+ "log",
+ "shared_heap",
+ "storage",
+ "task_meta",
+]
+
+[[package]]
 name = "flate2"
 version = "1.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1027,6 +1254,12 @@ checksum = "55ac459de2512911e4b674ce33cf20befaba382d05b62b008afc1c8b57cbf181"
 dependencies = [
  "spin",
 ]
+
+[[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "fontconfig-parser"
@@ -1098,6 +1331,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs_extra"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
+
+[[package]]
 name = "fs_update"
 version = "0.1.0"
 dependencies = [
@@ -1110,6 +1349,84 @@ name = "ftest"
 version = "0.1.0"
 
 [[package]]
+name = "gbuf_input"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "buf_input",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gbuf_uart"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "buf_uart",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gcache_blk"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "cache_blk",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gdevfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "devfs",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gdomainfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "domainfs",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "generic"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+ "spin",
+ "vfs_common",
+ "vfscore-ref",
+]
+
+[[package]]
 name = "getrandom"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1119,6 +1436,45 @@ dependencies = [
  "libc",
  "wasi 0.13.3+wasi-0.2.2",
  "windows-targets 0.52.5",
+]
+
+[[package]]
+name = "gfatfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "fatfs 0.1.0",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gfifo_scheduler"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "fifo_scheduler",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "ggoldfish"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "goldfish",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
 ]
 
 [[package]]
@@ -1144,6 +1500,147 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "07e28edb80900c19c28f1072f2e8aeca7fa06b23cd4169cefe1af5aa3260783f"
 
 [[package]]
+name = "gk3_sd"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "k3_sd",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "glogger"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "logger",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gloopback"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "loopback",
+ "malloc",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gmem_block"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "mem_block",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gnet_stack"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "net_stack",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gnull"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "null",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gnvme"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "nvme",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "goldfish"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "rtc",
+ "shared_heap",
+ "timestamp",
+]
+
+[[package]]
+name = "gpipefs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "pipefs",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gplic"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "plic 0.1.0",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gprocfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "procfs",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
 name = "gproxy"
 version = "0.1.0"
 dependencies = [
@@ -1151,6 +1648,240 @@ dependencies = [
  "quote",
  "spin",
  "syn 2.0.58",
+]
+
+[[package]]
+name = "gramfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "ramfs",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "grandom"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "random",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "grandom_scheduler"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "random_scheduler",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gshadow_blk"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shadow_blk",
+ "shared_heap",
+ "storage",
+]
+
+[[package]]
+name = "gsshadow_blk"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "sshadow_blk",
+ "storage",
+]
+
+[[package]]
+name = "gsyscall"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "syscall",
+]
+
+[[package]]
+name = "gsysfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "sysfs",
+]
+
+[[package]]
+name = "gtask"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "task",
+]
+
+[[package]]
+name = "guart16550"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "uart16550 0.1.0",
+]
+
+[[package]]
+name = "guart8250"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "uart8250",
+]
+
+[[package]]
+name = "gvf2_sd"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "vf2_sd",
+]
+
+[[package]]
+name = "gvfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "vfs",
+]
+
+[[package]]
+name = "gvfs2"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "vfs2",
+]
+
+[[package]]
+name = "gvirtio_mmio_block"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "virtio_mmio_block",
+]
+
+[[package]]
+name = "gvirtio_mmio_gpu"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "virtio_mmio_gpu",
+]
+
+[[package]]
+name = "gvirtio_mmio_input"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "virtio_mmio_input",
+]
+
+[[package]]
+name = "gvirtio_mmio_net"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "virtio_mmio_net",
+]
+
+[[package]]
+name = "gxlogger"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "corelib",
+ "interface",
+ "malloc",
+ "shared_heap",
+ "storage",
+ "xlogger",
 ]
 
 [[package]]
@@ -1180,6 +1911,17 @@ checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
 dependencies = [
  "ahash",
  "allocator-api2",
+]
+
+[[package]]
+name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
 ]
 
 [[package]]
@@ -1607,6 +2349,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "is_terminal_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
+
+[[package]]
 name = "itertools"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1662,6 +2410,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29c15563dc2726973df627357ce0c9ddddbea194836909d655df6a75d2cf296d"
 dependencies = [
  "wasm-bindgen",
+]
+
+[[package]]
+name = "k3_sd"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
 ]
 
 [[package]]
@@ -1855,6 +2612,50 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13dc2df351e3202783a1fe0d44375f7295ffb4049267b0f3018346dc122a1d94"
 
 [[package]]
+name = "logger"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+]
+
+[[package]]
+name = "loopback"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
+]
+
+[[package]]
+name = "lose-net-stack"
+version = "0.1.0"
+source = "git+https://github.com/os-module/lose-net-stack?branch=new_feature#bb10d24b738a308457c853a7ce4c5cdc3f77e7a5"
+dependencies = [
+ "bitflags 2.6.0",
+ "log",
+ "low_level_op",
+ "spin",
+]
+
+[[package]]
+name = "low_level_op"
+version = "0.1.0"
+source = "git+https://github.com/os-module/lose-net-stack?branch=new_feature#bb10d24b738a308457c853a7ce4c5cdc3f77e7a5"
+
+[[package]]
+name = "lru"
+version = "0.16.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
+dependencies = [
+ "hashbrown 0.16.1",
+]
+
+[[package]]
 name = "lyon_algorithms"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1896,6 +2697,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "malloc"
+version = "0.1.0"
+dependencies = [
+ "buddy_system_allocator",
+ "shared_heap",
+]
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1920,6 +2729,16 @@ dependencies = [
  "spin",
  "talc",
  "vmspace",
+]
+
+[[package]]
+name = "mem_block"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
 ]
 
 [[package]]
@@ -2026,11 +2845,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "net_stack"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "downcast-rs",
+ "interface",
+ "log",
+ "lose-net-stack",
+ "shared_heap",
+ "spin",
+]
+
+[[package]]
 name = "nice"
 version = "0.1.0"
 dependencies = [
  "Mstd",
  "domain-helper",
+]
+
+[[package]]
+name = "null"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
 ]
 
 [[package]]
@@ -2062,6 +2903,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.58",
+]
+
+[[package]]
+name = "nvme"
+version = "0.1.0"
+dependencies = [
+ "arch",
+ "basic",
+ "interface",
+ "shared_heap",
 ]
 
 [[package]]
@@ -2133,6 +2984,12 @@ dependencies = [
  "critical-section",
  "portable-atomic",
 ]
+
+[[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "orbclient"
@@ -2247,6 +3104,19 @@ name = "pingpong"
 version = "0.1.0"
 
 [[package]]
+name = "pipefs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "dynfs-ref",
+ "generic",
+ "interface",
+ "log",
+ "shared_heap",
+ "vfscore-ref",
+]
+
+[[package]]
 name = "pkg-config"
 version = "0.3.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2262,6 +3132,23 @@ dependencies = [
  "log",
  "spin",
 ]
+
+[[package]]
+name = "plic"
+version = "0.1.0"
+dependencies = [
+ "arch",
+ "basic",
+ "interface",
+ "plic 0.1.0 (git+https://github.com/os-module/plic?branch=dev)",
+ "shared_heap",
+ "spin",
+]
+
+[[package]]
+name = "plic"
+version = "0.1.0"
+source = "git+https://github.com/os-module/plic?branch=dev#49b15c3dbef675c4052637ddf59b26de22a7f298"
 
 [[package]]
 name = "png"
@@ -2356,6 +3243,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "procfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "dynfs-ref",
+ "generic",
+ "interface",
+ "log",
+ "shared_heap",
+ "vfscore-ref",
+]
+
+[[package]]
 name = "qoi"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2371,6 +3271,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fa76aaf39101c457836aec0ce2316dbdc3ab723cdda1c6bd4e6ad4208acaca7"
 dependencies = [
  "proc-macro2",
+]
+
+[[package]]
+name = "ramfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "generic",
+ "interface",
+ "log",
+ "ramfs-ref",
+ "vfscore-ref",
 ]
 
 [[package]]
@@ -2401,6 +3313,27 @@ name = "rand_core"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
+
+[[package]]
+name = "random"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
+]
+
+[[package]]
+name = "random_scheduler"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "common_scheduler",
+ "interface",
+ "shared_heap",
+ "storage",
+ "task_meta",
+]
 
 [[package]]
 name = "raw-window-handle"
@@ -2540,6 +3473,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3cd14fd5e3b777a7422cca79358c57a8f6e3a703d9ac187448d0daf220c2407f"
 
 [[package]]
+name = "rtc"
+version = "0.1.0"
+source = "git+https://github.com/os-module/rtc?branch=dev#2c9b0ec91a7ca7a1507e7750cad573a4806404b5"
+
+[[package]]
 name = "rustc-demangle"
 version = "0.1.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2640,6 +3578,25 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.58",
+]
+
+[[package]]
+name = "serde_spanned"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf41e0cfaf7226dca15e8197172c295a782857fcb97fad1808a166870dee75a3"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "shadow_blk"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
 ]
 
 [[package]]
@@ -2758,6 +3715,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "small-index"
+version = "0.1.0"
+source = "git+https://github.com/os-module/small-index#0161d740cfcc61b19bd1c6f283c66449d57ed67f"
+
+[[package]]
 name = "smallvec"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2823,6 +3785,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sshadow_blk"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2852,6 +3824,12 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 dependencies = [
  "float-cmp",
 ]
+
+[[package]]
+name = "strsim"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "strum"
@@ -2919,12 +3897,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "syscall"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "bit_field",
+ "interface",
+ "log",
+ "pod",
+ "shared_heap",
+ "vfscore-ref",
+]
+
+[[package]]
+name = "sysfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "dynfs-ref",
+ "generic",
+ "interface",
+ "shared_heap",
+ "vfscore-ref",
+]
+
+[[package]]
 name = "talc"
 version = "4.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04be12ec299aadd63a0bf781d893e4b6139d33cdca6dcd6f6be31f849cedcac8"
 dependencies = [
  "lock_api",
+]
+
+[[package]]
+name = "task"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "memory_addr",
+ "page-table",
+ "pod",
+ "shared_heap",
+ "small-index",
+ "spin",
+ "task_meta",
+ "vfscore-ref",
+ "vmspace",
+ "xmas-elf",
 ]
 
 [[package]]
@@ -2976,6 +3998,11 @@ dependencies = [
  "jpeg-decoder",
  "weezl",
 ]
+
+[[package]]
+name = "timestamp"
+version = "0.1.0"
+source = "git+https://github.com/Byte-OS/timestamp#0394ccfa14db1912047a0a3e7e1c38b027856165"
 
 [[package]]
 name = "tiny-skia"
@@ -3056,10 +4083,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "toml"
+version = "0.8.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1ed1f98e3fdc28d6d910e6737ae6ab1a93bf1985935a1193e68f93eeb68d24e"
+dependencies = [
+ "serde",
+ "serde_spanned",
+ "toml_datetime",
+ "toml_edit 0.22.20",
+]
+
+[[package]]
 name = "toml_datetime"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0dd7358ecb8fc2f8d014bf86f6f638ce72ba252a2c3a2572f2a795f1d23efb41"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "toml_edit"
@@ -3079,6 +4121,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "583c44c02ad26b0c3f3066fe629275e50627026c51ac2e595cca4c230ce1ce1d"
 dependencies = [
  "indexmap",
+ "serde",
+ "serde_spanned",
  "toml_datetime",
  "winnow 0.6.18",
 ]
@@ -3104,6 +4148,30 @@ name = "ttf-parser"
 version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17f77d76d837a7830fe1d4f12b7b4ba4192c1888001c7164257e4bc6d21d96b4"
+
+[[package]]
+name = "uart16550"
+version = "0.0.1"
+source = "git+https://github.com/os-module/uart16550#9549f3851cbea4934bae0a14bd9349f3d4107fb0"
+
+[[package]]
+name = "uart16550"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
+ "uart16550 0.0.1",
+]
+
+[[package]]
+name = "uart8250"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
+]
 
 [[package]]
 name = "unicode-bidi"
@@ -3230,6 +4298,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
 
 [[package]]
+name = "utf8parse"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+
+[[package]]
 name = "uuid"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3250,6 +4324,68 @@ name = "version_check"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49874b5167b65d7193b8aba1567f5c7d93d001cafc34600cee003eda787e483f"
+
+[[package]]
+name = "vf2_sd"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "fatfs 0.4.0",
+ "interface",
+ "shared_heap",
+ "visionfive2-sd",
+]
+
+[[package]]
+name = "vfs"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "core2",
+ "cpio_reader",
+ "downcast-rs",
+ "interface",
+ "libflate",
+ "log",
+ "shared_heap",
+ "spin",
+ "storage",
+ "unifs-ref",
+ "vfs_common",
+ "vfscore-ref",
+]
+
+[[package]]
+name = "vfs2"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "core2",
+ "cpio_reader",
+ "downcast-rs",
+ "interface",
+ "libflate",
+ "log",
+ "shared_heap",
+ "spin",
+ "storage",
+ "unifs-ref",
+ "vfs_common",
+ "vfscore-ref",
+]
+
+[[package]]
+name = "vfs_common"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+ "storage",
+ "unifs-ref",
+ "vfscore-ref",
+]
 
 [[package]]
 name = "vfscore-ref"
@@ -3274,9 +4410,85 @@ dependencies = [
 ]
 
 [[package]]
+name = "virtio-drivers"
+version = "0.1.0"
+source = "git+https://github.com/os-module/safe-virtio-drivers.git#c926eb566e2bfe0c402a207dcdd88caad89dca24"
+dependencies = [
+ "bitflags 2.6.0",
+ "log",
+]
+
+[[package]]
 name = "virtio-input-decoder"
 version = "0.1.3"
 source = "git+https://github.com/os-module/virtio-input-decoder.git#10c726892cb2a8a1fccf045b3e4f4cc1b2e35771"
+
+[[package]]
+name = "virtio_mmio_block"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+ "virtio-drivers",
+ "virtio_mmio_common",
+]
+
+[[package]]
+name = "virtio_mmio_common"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "log",
+ "shared_heap",
+ "virtio-drivers",
+]
+
+[[package]]
+name = "virtio_mmio_gpu"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+ "virtio-drivers",
+ "virtio_mmio_common",
+]
+
+[[package]]
+name = "virtio_mmio_input"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "shared_heap",
+ "virtio-drivers",
+ "virtio_mmio_common",
+]
+
+[[package]]
+name = "virtio_mmio_net"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+ "virtio-drivers",
+ "virtio_mmio_common",
+]
+
+[[package]]
+name = "visionfive2-sd"
+version = "0.1.0"
+source = "git+https://github.com/os-module/visionfive2-sd.git#af751394eb81d2064786135656df3a6c0dd74485"
+dependencies = [
+ "bitfield-struct",
+ "log",
+ "preprint",
+]
 
 [[package]]
 name = "vmspace"
@@ -3501,6 +4713,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
+name = "windows-link"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
 name = "windows-sys"
 version = "0.45.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3525,6 +4743,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
 dependencies = [
  "windows-targets 0.52.5",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.61.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
+dependencies = [
+ "windows-link",
 ]
 
 [[package]]
@@ -3769,6 +4996,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wrapper_macro"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.58",
+]
+
+[[package]]
 name = "write16"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3798,6 +5034,16 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "xlogger"
+version = "0.1.0"
+dependencies = [
+ "basic",
+ "interface",
+ "log",
+ "shared_heap",
+]
 
 [[package]]
 name = "xmas-elf"

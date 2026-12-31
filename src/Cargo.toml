@@ -28,6 +28,12 @@ members = [
     "user/musl/ftest",
     "user/musl/fs_update",
     "user/musl/pingpong",
+    "domain-lib/*",
+    "domains/domain",
+    "domains/common_lib/*",
+    "domains/common/*/*",
+    "domains/fs/*/*",
+    "domains/drivers/*/*",
 ]
 resolver = "2"
 
